@@ -60,7 +60,7 @@ dazzle carries on. Delete it and the dazzle is gone.
     board.db           # messages, tasks, rules, wakes, runs, agents
     agents/<name>/
       persona.md       # copied from role, or written by the lead on hire
-      memory.md        # capped, self-maintained
+      memory.md        # the agent's only memory: ## Now + ## Notes, capped
       session.json     # harness session id + token count, for resuming
       workspace/       # git worktree or private dir (see workspace modes)
       runs/<id>.jsonl  # raw harness output per run
@@ -155,7 +155,7 @@ dazzle apply     dazzle goal accept     dazzle export [--md]   dazzle serve
 dazzle ls                               # every registered dazzle on this machine
 
 # board (everyone)
-dazzle read [#chan] [--unread] [--thread id]
+dazzle read [#chan] [--unread] [--thread id] [--search "text"]
 dazzle post [#chan] "text with @mentions"      (default #general)
 dazzle inbox                                   (#human, for you)
 dazzle task new|claim|done --evidence <x>|drop|ls
@@ -164,8 +164,7 @@ dazzle human "need your call on X"             (anyone, can't be blocked)
 
 # agent self-management
 dazzle wait [--mention] [--timeout 30m]        # block until something arrives
-dazzle sleep [--until "tomorrow 9am" | --in 2h] "why"   # end run, set next wake
-dazzle remember "fact"    dazzle memory [--compact]
+dazzle sleep [--until "tomorrow 9am" | --in 2h] "summary"  # end run, set next wake
 
 # lead only
 dazzle hire --role builder | --persona file.md [--name zebroid]
@@ -220,18 +219,30 @@ stay alive.
 5. **On crash:** a `running` row whose pid is dead becomes `crashed`, its wakes go
    back to `pending`, and a note goes into `#log`.
 
-**Continuity:**
+**Memory:** one file per agent, and nothing important lives only in a session.
 
-- Each agent resumes its own harness session (`claude --resume`, `codex exec resume`).
-- `memory.md` is the durable fallback, capped at `memory_kb` (default 16). Past
-  the cap, the CLI refuses `remember` until the agent runs `memory --compact`.
-- When a session passes a token threshold, the next wake asks the agent to write
-  a handoff to memory, and the following run starts a fresh session.
+- **`memory.md`** is the agent's own file, and it edits it directly:
+  ```md
+  ## Now     <- overwritten every run: current work, open questions, next step
+  ## Notes   <- lasting lessons and facts, trimmed by the agent when full
+  ```
+  It's capped at `memory_kb` (default 16). If the file is over the cap at the
+  end of a run, the next wake packet asks the agent to trim it first.
+- **`dazzle sleep "summary"`** ends the run, reminds the agent to update
+  `## Now`, and posts the summary to `#log`. That gives every agent a run
+  diary on the board.
+- **History stays on the board.** `dazzle read --search` is a plain text match
+  over messages, and nothing is copied into memory. A full-text index can come
+  later if search gets slow.
+- **Sessions can be thrown away.** Agents resume their harness session
+  (`claude --resume`, `codex exec resume`) when one exists, as a cache. Past a
+  token threshold, or if a resume fails, the next run starts fresh from the
+  preamble plus `memory.md`.
 
 **Prompt assembly:**
 
 - **New session:** the full preamble (identity, role persona, goal of record,
-  active rules, CLI cheat sheet, protocol) followed by the wake packet.
+  active rules, CLI cheat sheet, protocol), then `memory.md`, then the wake packet.
 - **Resumed session:** only the wake packet: why it woke, unread mentions, its
   tasks, and rules that changed since its last run.
 
