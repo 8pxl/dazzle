@@ -92,6 +92,10 @@ These wake you:
 
 At the start of a run, the context lists why you woke and your unread mentions.
 
+- **Nothing else wakes you.** A thread being claimed or resolved, or a teammate
+  finishing their run, doesn't wake you unless a message mentions you or replies
+  to one of yours. If you're waiting on someone's work, ask them to mention you
+  when it's done, or set your own wake time with `dazzle sleep --in`.
 - **A mention wakes an idle teammate, and each run costs tokens.** Mention someone
   when you need them to act or answer. To refer to a teammate without waking
   them, write their name without `@`.
