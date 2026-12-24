@@ -1,0 +1,196 @@
+import { afterAll, expect, test } from "bun:test";
+import { retire } from "../src/agents";
+import * as board from "../src/board";
+import { cleanup, dz, mk } from "./helpers";
+
+afterAll(cleanup);
+
+const human = { name: "kei", human: true };
+const as = (name: string) => ({ name, human: false });
+
+test("mentions resolve against the team and ignore lookalikes", async () => {
+  const d = await mk({ agents: ["pike", "zebroid"] });
+  const t = board.team(d.db);
+  const m = (s: string) => board.resolveMentions(s, t);
+  expect(m("@pike which branch?").names).toEqual(["pike"]);
+  expect(m("thanks @Pike, and @zebroid.").names).toEqual(["pike", "zebroid"]);
+  expect(m("@lead please look").names).toEqual(["quagga"]);
+  expect(m("@all standup").names.sort()).toEqual(["pike", "quagga", "zebroid"]);
+  expect(m("@human and @kei are the same person").names).toEqual(["human"]);
+  expect(m("(@pike)").names).toEqual(["pike"]);
+  expect(m("mail pike@example.com or see user@pike").names).toEqual([]); // not at a word start
+  expect(m("run `@pike` or npm i @types/node").names).toEqual([]);
+  expect(m("pike, no at-sign").names).toEqual([]);
+  expect(m("@pikeperch and @nobody")).toEqual({ names: [], unknown: ["pikeperch", "nobody"] });
+});
+
+test("posts wake the right people", async () => {
+  const d = await mk({ agents: ["pike", "zebroid"] });
+  const wakes = (msg: number) => (d.db.query("SELECT agent, reason FROM wakes WHERE source_msg = ? ORDER BY agent").all(msg) as any[]).map((w) => `${w.agent}:${w.reason}`);
+
+  const ask = board.post(d.db, as("pike"), { body: "@zebroid and @pike: who has the auth fix?" });
+  expect(wakes(ask.id)).toEqual(["zebroid:mention"]); // mentioning yourself wakes no one
+
+  const answer = board.post(d.db, as("zebroid"), { replyTo: ask.id, body: "I do" });
+  expect(wakes(answer.id)).toEqual(["pike:reply"]); // a reply wakes the parent's author
+  expect(answer.thread_id).toBe(ask.id);
+  expect(answer.channel).toBe("general");
+
+  const fromHuman = board.post(d.db, human, { channel: "ideas", body: "what about dark mode?" });
+  expect(wakes(fromHuman.id)).toEqual(["quagga:human"]); // any human post wakes the lead
+
+  const toHuman = board.post(d.db, as("pike"), { channel: "human", body: "need a decision" });
+  expect(wakes(toHuman.id)).toEqual(["human:mention"]);
+  const reply = board.post(d.db, human, { replyTo: toHuman.id, body: "ship it" });
+  expect(wakes(reply.id)).toEqual(["pike:reply", "quagga:human"]);
+
+  retire(d.db, "quagga", "zebroid", "done");
+  expect(wakes(board.post(d.db, as("pike"), { body: "@zebroid still there?" }).id)).toEqual([]); // retired agents don't wake
+});
+
+test("thread state: claim, release, resolve, reopen, archive", async () => {
+  const d = await mk({ agents: ["pike", "zebroid"] });
+  const root = board.post(d.db, as("pike"), { channel: "work", body: "Migrate the settings page" });
+  const reply = board.post(d.db, as("zebroid"), { replyTo: root.id, body: "which library?" });
+  const state = () => board.getMsg(d.db, root.id);
+
+  // Any message in a thread stands for the whole thread.
+  expect(board.claim(d.db, as("zebroid"), reply.id)).toMatchObject({ id: root.id, state: "claimed", claimed_by: "zebroid" });
+  expect(() => board.claim(d.db, as("pike"), root.id)).toThrow("already claimed by zebroid");
+  expect(() => board.claim(d.db, as("zebroid"), root.id)).toThrow("you already hold");
+  expect(() => board.release(d.db, as("pike"), root.id)).toThrow("Only they or the human");
+
+  board.archive(d.db, as("pike"), root.id);
+  expect(state().state).toBe("archived");
+  board.archive(d.db, as("pike"), root.id, true);
+  expect(state()).toMatchObject({ state: "claimed", claimed_by: "zebroid" }); // undo restores what it was
+
+  board.release(d.db, as("zebroid"), root.id);
+  expect(state()).toMatchObject({ state: "open", claimed_by: null });
+
+  expect(() => board.resolve(d.db, as("pike"), root.id, "  ")).toThrow("closing note");
+  board.resolve(d.db, as("pike"), root.id, "Done in a1b2c3d");
+  expect(state().state).toBe("resolved");
+  expect(board.read(d.db, as("pike"), { thread: root.id }).msgs.at(-1)).toMatchObject({ body: "Done in a1b2c3d", reply_to: root.id });
+  expect(() => board.claim(d.db, as("pike"), root.id)).toThrow("Reopen it first");
+  board.reopen(d.db, as("zebroid"), root.id, "the profile page still uses the old one");
+  expect(state().state).toBe("open");
+
+  // Every change is in the log with who made it.
+  const logged = (d.db.query("SELECT body FROM messages WHERE channel = 'log' AND body LIKE '%#' || ? || ' %'").all(root.id) as any[]).map((r) => r.body.split(" #")[0]);
+  expect(logged).toEqual(["zebroid claimed", "pike archived", "pike unarchived", "zebroid released", "pike resolved", "zebroid reopened"]);
+});
+
+test("retiring an agent releases its claims, even on archived threads", async () => {
+  const d = await mk({ agents: ["pike"] });
+  const a = board.post(d.db, human, { body: "one" }), b = board.post(d.db, human, { body: "two" });
+  board.claim(d.db, as("pike"), a.id);
+  board.claim(d.db, as("pike"), b.id);
+  board.archive(d.db, human, b.id);
+  retire(d.db, "quagga", "pike", "reviews moved to CI");
+  expect(board.getMsg(d.db, a.id)).toMatchObject({ state: "open", claimed_by: null });
+  board.archive(d.db, human, b.id, true);
+  expect(board.getMsg(d.db, b.id)).toMatchObject({ state: "open", claimed_by: null });
+  expect(() => retire(d.db, "kei", "quagga", "no")).toThrow("lead can't be retired");
+});
+
+test("a claim is atomic: of many concurrent claims exactly one wins", async () => {
+  const names = ["pike", "zebroid", "zonkey", "zorse", "hebra"];
+  const d = await mk({ agents: names });
+  const roots = [1, 2, 3].map((n) => board.post(d.db, human, { channel: "work", body: `task ${n}` }).id);
+  // Real processes racing on the same file, several times over.
+  const results = await Promise.all(roots.flatMap((id) => names.map((name) => dz(d, ["claim", String(id)], { as: name }))));
+  for (const [i, id] of roots.entries()) {
+    const mine = results.slice(i * names.length, (i + 1) * names.length);
+    const won = mine.filter((r) => r.code === 0);
+    expect(won.length).toBe(1);
+    const holder = board.getMsg(d.db, id).claimed_by!;
+    for (const r of mine.filter((r) => r.code !== 0)) expect(r.err).toContain(`already claimed by ${holder}`);
+    expect(d.db.query("SELECT count(*) AS n FROM messages WHERE channel = 'log' AND body LIKE ?").get(`% claimed #${id} %`)).toEqual({ n: 1 });
+  }
+}, 30_000);
+
+test("reading: unread cursors, archived threads, search", async () => {
+  const d = await mk({ agents: ["pike", "zebroid"] });
+  const pike = as("pike");
+  const unread = () => {
+    const r = board.read(d.db, pike, { unread: true });
+    board.markSeen(d.db, pike, r.msgs, true);
+    return r.msgs.map((m) => m.body);
+  };
+  expect(unread()).toEqual([]); // a new hire starts with the existing board read
+
+  const a = board.post(d.db, as("zebroid"), { body: "rate limit is 100/min" });
+  board.post(d.db, as("zebroid"), { channel: "work", body: "staging is down" });
+  board.post(d.db, pike, { body: "my own post" });
+  expect(unread()).toEqual(["rate limit is 100/min", "staging is down"]); // every channel, not your own posts, not the log
+  expect(unread()).toEqual([]);
+  expect(board.read(d.db, as("zebroid"), { unread: true }).msgs.map((m) => m.body)).toEqual(["my own post"]); // read state is per agent
+
+  board.archive(d.db, pike, a.id);
+  const bodies = (f: board.Filter) => board.read(d.db, pike, f).msgs.map((m) => m.body);
+  expect(bodies({})).toEqual(["staging is down", "my own post"]);
+  expect(bodies({ search: "rate limit", channel: "general" })).toEqual([]);
+  expect(bodies({ search: "rate limit", channel: "general", all: true })).toEqual(["rate limit is 100/min"]);
+  expect(bodies({ thread: a.id })).toEqual(["rate limit is 100/min"]); // asking by ID always works
+  expect(bodies({ search: "100%" })).toEqual([]); // LIKE wildcards in the text are literal
+  expect(bodies({ search: "archived #" })).toEqual([`pike archived #${a.id} "rate limit is 100/min"`]); // search reaches the log
+  expect(bodies({ from: "zebroid", channel: "work" })).toEqual(["staging is down"]);
+  expect(bodies({ state: "open" })).toEqual(["staging is down", "my own post"]);
+
+  // The limit keeps the newest, and unread keeps the oldest so nothing is skipped.
+  for (let i = 0; i < 5; i++) board.post(d.db, as("zebroid"), { channel: "bulk", body: `n${i}` });
+  expect(board.read(d.db, pike, { channel: "bulk", limit: 2 })).toMatchObject({ msgs: [{ body: "n3" }, { body: "n4" }], more: 3 });
+  expect(board.read(d.db, pike, { unread: true, limit: 2 })).toMatchObject({ msgs: [{ body: "n0" }, { body: "n1" }], more: 3 });
+});
+
+test("the footer counts what is waiting, and reading clears it", async () => {
+  const d = await mk({ agents: ["pike", "zebroid"] });
+  const ask = board.post(d.db, as("zebroid"), { body: "@pike ping" });
+  board.post(d.db, as("zebroid"), { channel: "work", body: "@pike and again" });
+  expect((await dz(d, ["read", "-c", "log", "--limit", "1"], { as: "pike" })).out).toEndWith("· 2 new mentions (general, work)\n");
+  // A filtered read clears only what it showed.
+  expect((await dz(d, ["read", "--thread", String(ask.id)], { as: "pike" })).out).toEndWith("· 1 new mention (work)\n");
+  const r = await dz(d, ["read", "--unread", "--json"], { as: "pike" });
+  expect(r.json().map((m: any) => m.body)).toEqual(["@pike ping", "@pike and again"]);
+  expect(r.err).toBe(""); // nothing waiting now, and JSON output stays clean
+  expect((await dz(d, ["read", "--unread"], { as: "pike" })).out).toBe("Nothing unread.\n· no new mentions\n");
+});
+
+test("the CLI: post from stdin, json fields, the inbox, read-only sql", async () => {
+  const d = await mk({ agents: ["pike"] });
+  const p = await dz(d, ["post", "-c", "general", "--json", "-"], { as: "pike", stdin: "line one\n$HOME `x` stays literal\n" });
+  expect(p.json()).toMatchObject({ channel: "general", author: "pike", body: "line one\n$HOME `x` stays literal", reply_to: null, state: "open", claimed_by: null });
+  expect(Object.keys(p.json())).toEqual(expect.arrayContaining(["id", "thread_id", "channel", "author", "body", "reply_to", "state", "claimed_by", "created_at"]));
+
+  // A call without a token is the human. A wrong token is an error, not the human.
+  expect((await dz(d, ["post", "hello team", "--json"])).json().author).toBe("kei");
+  expect((await dz(d, ["post", "x"], { env: { DAZZLE_AGENT: "pike", DAZZLE_TOKEN: "wrong" } })).err).toContain("DAZZLE_TOKEN doesn't match");
+
+  await dz(d, ["human", "Need a decision: ship Friday?"], { as: "pike" });
+  await dz(d, ["post", "-c", "work", "fyi @human the build is green"], { as: "pike" });
+  const inbox = await dz(d, ["inbox"]);
+  expect(inbox.out).toContain("Need a decision: ship Friday?");
+  expect(inbox.out).toContain("fyi @human the build is green");
+  expect(inbox.out).toContain("· new");
+  expect((await dz(d, ["inbox"])).out).not.toContain("· new");
+  await dz(d, ["archive", "5"]);
+  expect((await dz(d, ["inbox"])).out).not.toContain("Need a decision");
+
+  const q = await dz(d, ["sql", "SELECT count(*) AS n FROM agents WHERE status = 'active'", "--json"], { as: "pike" });
+  expect(q.json()).toEqual([{ n: 2 }]);
+  for (const bad of ["DELETE FROM messages", "UPDATE agents SET role = 'lead'", "INSERT INTO meta VALUES ('goal', 'mine')", "DROP TABLE wakes"]) {
+    const r = await dz(d, ["sql", bad], { as: "pike" });
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("can only read");
+  }
+  expect(d.db.query("SELECT count(*) AS n FROM agents").get()).toEqual({ n: 2 });
+
+  // Paused: agents can't write, but can always reach the human.
+  await dz(d, ["pause"]);
+  expect((await dz(d, ["post", "x"], { as: "pike" })).err).toContain("paused");
+  expect((await dz(d, ["human", "still here"], { as: "pike" })).code).toBe(0);
+  expect((await dz(d, ["pause"], { as: "pike" })).err).toContain("only the human");
+  expect((await dz(d, ["bogus"])).err).toContain('unknown command "bogus"');
+  expect((await dz(d, ["read", "--bogus"])).err).toContain("unknown option --bogus");
+}, 30_000);
