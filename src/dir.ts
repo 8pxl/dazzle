@@ -1,5 +1,6 @@
 // Finding .dazzle/, the paths inside it, and atomic file writes.
-import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 /** An error meant for the person or agent at the terminal: printed without a stack. */
@@ -55,4 +56,22 @@ export function selfArgv(): string[] {
   return script.startsWith("/$bunfs/") || !/\.[cm]?[jt]s$/.test(script) ? [process.execPath] : [process.execPath, script];
 }
 
-export const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+// The registry: a plain list of this machine's dazzle folders, so `dazzle ls` can find them.
+// It holds no state. Deleting it is harmless.
+const registryFile = () => join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "dazzle", "registry");
+
+/** Every registered dazzle that still exists. Entries whose folder is gone are dropped. */
+export function registered(): string[] {
+  const file = registryFile();
+  const listed = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : [];
+  const live = [...new Set(listed)].filter((d) => existsSync(join(d, "dazzle.toml")));
+  if (live.length !== listed.length) writeAtomic(file, live.map((d) => `${d}\n`).join(""));
+  return live;
+}
+
+export function register(dir: string): void {
+  const all = registered();
+  if (!all.includes(dir)) writeAtomic(registryFile(), [...all, dir].map((d) => `${d}\n`).join(""));
+}
+
+export const shq =(s: string) => `'${s.replace(/'/g, `'\\''`)}'`;

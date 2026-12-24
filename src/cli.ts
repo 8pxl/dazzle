@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { type Agent, getAgent, hire, retire, token, workspace } from "./agents";
 import * as board from "./board";
 import { getMeta, openDb } from "./db";
-import { Fail, fail, findDir, paths } from "./dir";
+import { Fail, fail, findDir, paths, registered } from "./dir";
 import { agentConf, appliedFormula, type Formula } from "./formula";
 import memberGuide from "./guide/member.md" with { type: "text" };
 import operatorGuide from "./guide/operator.md" with { type: "text" };
@@ -433,6 +433,87 @@ const COMMANDS: Record<string, Cmd> = {
     },
   },
 
+  install: {
+    usage: "dazzle install",
+    about: "Keep this dazzle's supervisor running across logins and reboots: a systemd user unit on Linux, a launchd agent on macOS.",
+    async run() {
+      const c = humanOnly(ctx(), "install");
+      const { down } = await import("./supervisor");
+      const { install } = await import("./service");
+      await down(c.dir, false); // the service takes over from a supervisor started by hand
+      const s = install(c.dir, c.formula.name);
+      const linger = s.kind === "systemd" ? "\nTo keep it running while you're logged out: loginctl enable-linger" : "";
+      emit(s, `Installed ${s.label}\n  ${s.file}\nThe supervisor is now managed by ${s.kind}. Remove it with \`dazzle uninstall\`.${linger}`);
+    },
+  },
+  uninstall: {
+    usage: "dazzle uninstall",
+    about: "Remove this dazzle's service and stop its supervisor. The dazzle itself is untouched.",
+    async run() {
+      const c = humanOnly(ctx(), "uninstall");
+      const { uninstall } = await import("./service");
+      const s = uninstall(c.dir, c.formula.name);
+      emit({ removed: s?.file ?? null }, s ? `Removed ${s.label}. The supervisor is stopped.` : "No service was installed for this dazzle.");
+    },
+  },
+  doctor: {
+    usage: "dazzle doctor",
+    about: "Check this dazzle: the supervisor, orphaned runs, the service file, the board's schema, the formula and goal, the harness programs and disk use.",
+    async run() {
+      const c = ctx();
+      const { doctor } = await import("./doctor");
+      const checks = doctor(c.db, c.dir, c.formula);
+      const mark = { ok: "ok  ", warn: "warn", fail: "FAIL" };
+      emit(checks, checks.map((k) => `${mark[k.level]}  ${k.check}: ${k.detail}`).join("\n"));
+      if (checks.some((k) => k.level === "fail")) process.exitCode = 1;
+    },
+  },
+  export: {
+    usage: "dazzle export [--md]",
+    about: "Print the whole board: as JSON, or with --md as Markdown to read.",
+    bools: ["md"],
+    async run(a) {
+      const c = ctx();
+      const { exportBoard, exportMarkdown } = await import("./export");
+      if (a.f.md && !json) return console.log(exportMarkdown(c.db, c.formula));
+      console.log(JSON.stringify(exportBoard(c.db, c.formula), null, 2));
+      machine = true;
+    },
+  },
+  skill: {
+    usage: "dazzle skill setup | remove [--harness claude-code | codex]",
+    about: "Install or remove a small skill that tells an agent outside a dazzle, such as your own coding agent, to run `dazzle guide --operator`.",
+    vals: ["harness"],
+    async run(a) {
+      const { skillRemove, skillSetup } = await import("./skill");
+      const harness = a.f.harness as string | undefined;
+      if (a._[0] === "setup") {
+        const file = skillSetup(harness);
+        return emit({ file }, `Installed the dazzle skill at ${file}`);
+      }
+      if (a._[0] !== "remove") fail("usage: dazzle skill setup | remove [--harness claude-code | codex]");
+      const file = skillRemove(harness);
+      emit({ removed: file }, file ? `Removed ${file}` : "The dazzle skill wasn't installed.");
+    },
+  },
+  ls: {
+    usage: "dazzle ls",
+    about: "Every dazzle on this machine, with whether its supervisor is running.",
+    async run() {
+      const { supervisorPid } = await import("./supervisor");
+      const rows = registered().map((dir) => {
+        const db = openDb(paths(dir).db, { readonly: true });
+        try {
+          const n = (sql: string) => (db.query(sql).get() as { n: number }).n;
+          return { name: appliedFormula(db).name, dir, supervisor: supervisorPid(dir), agents: n("SELECT count(*) AS n FROM agents WHERE status = 'active'"), running: n("SELECT count(*) AS n FROM runs WHERE status = 'running'") };
+        } finally {
+          db.close();
+        }
+      });
+      emit(rows, rows.length ? rows.map((r) => `${r.name} · ${r.supervisor ? `up (pid ${r.supervisor})` : "down"} · ${r.agents} ${r.agents === 1 ? "agent" : "agents"}, ${r.running} running · ${r.dir}`).join("\n") : "No dazzles yet. Create one with `dazzle init`.");
+    },
+  },
+
   hire: {
     usage: "dazzle hire --persona FILE [--name NAME] [--model MODEL] [--harness HARNESS]",
     about: "Lead only. Add an agent. It stays idle until something wakes it, so mention it with its first piece of work.",
@@ -460,7 +541,7 @@ const COMMANDS: Record<string, Cmd> = {
 };
 
 const GROUPS: [string, string[]][] = [
-  ["Setup and ops (the human)", ["init", "up", "down", "status", "pause", "resume", "apply", "goal"]],
+  ["Setup and ops (the human)", ["init", "up", "down", "status", "pause", "resume", "apply", "goal", "install", "uninstall", "doctor", "export", "ls", "skill"]],
   ["The board (everyone)", ["read", "post", "reply", "claim", "resolve", "reopen", "archive", "inbox", "human", "sql", "transcript"]],
   ["For agents", ["whoami", "wait", "sleep", "guide"]],
   ["The lead", ["hire", "retire"]],

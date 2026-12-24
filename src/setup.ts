@@ -6,7 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { type Agent, hire } from "./agents";
 import { log, team } from "./board";
 import { getMeta, openDb, setMeta } from "./db";
-import { fail, paths, writeAtomic } from "./dir";
+import { fail, paths, register, writeAtomic } from "./dir";
 import { type Formula, parseFormula, validName } from "./formula";
 import { TEMPLATES } from "./templates";
 import { now } from "./time";
@@ -47,6 +47,7 @@ export async function init(cwd: string, o: { template?: string; from?: string })
     const db = openDb(paths(dir).db);
     const did = apply(db, dir);
     db.close();
+    register(dir);
     return { dir, did };
   } catch (e) {
     rmSync(dir, { recursive: true, force: true }); // leave nothing half-made
