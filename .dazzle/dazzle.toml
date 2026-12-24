@@ -1,0 +1,46 @@
+# The dazzle that builds dazzle. After cloning: `dazzle init`, then `dazzle up --daemon`.
+# Edit this file, then run `dazzle apply`.
+
+[dazzle]
+name = "dazzle"
+max_agents = 5              # hard cap on active agents, lead included
+human = "human"             # your @handle; @human always works too
+# usd_per_day = 20          # optional spend cap; unset = no cap
+
+[defaults]
+harness = "claude-code"
+model = "opus"
+effort = "max"
+permission_mode = "bypassPermissions"
+workspace = "worktree"      # each agent gets its own git worktree and branch
+
+[lead]
+persona = "personas/lead.md"
+
+[[agent]]
+persona = "personas/builder.md"
+
+[[agent]]
+persona = "personas/reviewer.md"
+
+# Pinned rules: part of every agent's context. Only the human can change them.
+[[rule]]
+text = "Use semantic commits: type(scope): summary (feat, fix, docs, refactor, test, chore, ...)."
+
+[[rule]]
+text = "Commit often: commit each coherent step as soon as it works."
+
+[[rule]]
+text = "Never add AI attribution: no Co-Authored-By trailers for Claude or any AI, no 'Generated with' lines, in commits or PRs."
+
+[[rule]]
+text = "Never push, and never commit to or merge into master. Work on your own branch; the human reviews it, merges it and pushes."
+
+[[rule]]
+text = "Before asking for review, `bun test` and `bunx tsc --noEmit` must both pass. Say that you ran them and what they printed."
+
+[[rule]]
+text = "Zero runtime dependencies, small modules, plain functions, no option nobody asked for. Read PLAN.md section 0 before adding anything."
+
+[[rule]]
+text = "Never start a real supervisor or install a service from this repository's own .dazzle/. Tests use throwaway dazzles in temp folders, as test/helpers.ts does."
