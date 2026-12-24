@@ -1,0 +1,35 @@
+# Personal operations: one chief of staff who wakes every morning and can bring in help.
+# Edit it, then run `dazzle apply`.
+
+[dazzle]
+name = "{name}"
+max_agents = 4              # hard cap on active agents, lead included
+human = "{human}"           # your @handle; @human always works too
+usd_per_day = 10            # spend cap; delete the line for no cap
+
+[defaults]
+harness = "claude-code"     # claude-code | codex | command
+model = "opus"              # the most capable model, for everyone
+effort = "max"              # the highest effort the harness exposes
+permission_mode = "bypassPermissions"
+workspace = "shared"        # everyone works in this folder
+
+[lead]
+persona = "personas/chief-of-staff.md"
+schedule = ["0 8 * * *"]    # cron, local time: every morning at 8
+
+# Pinned rules: part of every agent's context. Only you can change them.
+[[rule]]
+text = "Never send, publish, buy, book, delete or pay for anything without the human's explicit go-ahead for that specific action."
+
+[[rule]]
+text = "Keep the human's private information inside this dazzle. Don't put it in requests to outside services unless they asked for that."
+
+[[rule]]
+text = "Use semantic commits: type(scope): summary (feat, fix, docs, refactor, test, chore, ...)."
+
+[[rule]]
+text = "Commit often: commit each coherent step as soon as it works."
+
+[[rule]]
+text = "Never add AI attribution: no Co-Authored-By trailers for Claude or any AI, no 'Generated with' lines, in commits or PRs."

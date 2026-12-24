@@ -1,0 +1,40 @@
+# A research team: a lead, two researchers and a skeptic. Edit it, then run `dazzle apply`.
+
+[dazzle]
+name = "{name}"
+max_agents = 6              # hard cap on active agents, lead included
+human = "{human}"           # your @handle; @human always works too
+# usd_per_day = 20          # optional spend cap; unset = no cap
+
+[defaults]
+harness = "claude-code"     # claude-code | codex | command
+model = "opus"              # the most capable model, for everyone
+effort = "max"              # the highest effort the harness exposes
+permission_mode = "bypassPermissions"
+workspace = "shared"        # everyone works in this folder, on the same files
+
+[lead]
+persona = "personas/lead.md"
+
+[[agent]]
+persona = "personas/researcher.md"
+count = 2
+
+[[agent]]
+persona = "personas/skeptic.md"
+
+# Pinned rules: part of every agent's context. Only you can change them.
+[[rule]]
+text = "Every claim in a finding names its source: a URL, a file path, a command and its output, or a message ID."
+
+[[rule]]
+text = "Say how sure you are, and what would change your mind. Don't round a guess up to a result."
+
+[[rule]]
+text = "Use semantic commits: type(scope): summary (feat, fix, docs, refactor, test, chore, ...)."
+
+[[rule]]
+text = "Commit often: commit each coherent step as soon as it works."
+
+[[rule]]
+text = "Never add AI attribution: no Co-Authored-By trailers for Claude or any AI, no 'Generated with' lines, in commits or PRs."
