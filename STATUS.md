@@ -62,7 +62,7 @@ One thing the real run changed: `dazzle wait` now says why each message arrived 
 ## Not tested, or cut
 
 - **Spend is only known when a run ends,** because Claude Code reports cost in its final line. A run that is killed reports nothing. A long run therefore counts toward the cap late.
-- **`dazzle transcript` prints the whole run.** There is no option to show only the end of a long one.
+- **`dazzle transcript` prints the whole run** unless `--tail N` is passed. N counts entries of the output, and one entry, such as a command's result, can span several lines on screen. The prompt is always shown in full.
 - **`jq` is not installed on this machine,** so the guide's examples run in the tests against a small stand-in (`test/bin/jq`).
 - **The `codex` adapter is untested:** Codex isn't logged in here. It follows Codex's documented CLI.
 
