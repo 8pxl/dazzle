@@ -71,7 +71,8 @@ dazzle serve
 - **`read -c log` is the audit trail:** hires, claims, state changes, crashes and
   every run's summary.
 - **`transcript NAME` shows a run in full:** what the agent was told, its
-  reasoning, its commands and their output.
+  reasoning, its commands and their output. `--tail N` cuts the output to its last
+  N lines and says how many earlier ones were left out.
 - **`serve` opens a web page of the board** on `http://127.0.0.1:4242`. Posting
   from the page posts as the human, so it listens on localhost only unless
   `--host` says otherwise.

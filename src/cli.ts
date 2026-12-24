@@ -272,12 +272,15 @@ const COMMANDS: Record<string, Cmd> = {
   },
 
   transcript: {
-    usage: "dazzle transcript NAME | RUN_ID",
-    about: "Show a run in full: what the agent was told, then its reasoning, commands and output. A name means that agent's latest run.",
+    usage: "dazzle transcript NAME | RUN_ID [--tail N]",
+    about: "Show a run in full: what the agent was told, then its reasoning, commands and output. A name means that agent's latest run. --tail N shows only the last N lines of the output.",
+    vals: ["tail"],
     async run(a) {
       const c = ctx();
       const { fmtTranscript, transcript } = await import("./transcript");
-      const t = transcript(c.db, c.dir, a._[0] ?? fail("missing an agent name or run ID"));
+      const tail = a.f.tail as string | undefined;
+      if (tail !== undefined && !(/^\d+$/.test(tail) && Number(tail) > 0)) fail(`--tail needs a positive whole number, got "${tail}"`);
+      const t = transcript(c.db, c.dir, a._[0] ?? fail("missing an agent name or run ID"), tail ? Number(tail) : undefined);
       emit(t, fmtTranscript(t));
     },
   },

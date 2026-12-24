@@ -230,3 +230,29 @@ test("the supervisor snapshots the board daily and keeps the last seven", async 
   expect(snap.query("SELECT body FROM messages WHERE author = 'kei'").get()).toEqual({ body: "keep this safe" });
   snap.close();
 }, 30_000);
+
+test("transcript --tail shows only the end of a run's output and says what it left out", async () => {
+  const d = await mk({ agents: ["pike"] });
+  const id = Number(d.db.run("INSERT INTO runs (agent, harness, started_at, status) VALUES ('pike', 'command', ?, 'ok')", [new Date().toISOString()]).lastInsertRowid);
+  mkdirSync(join(paths(d.dir).run("pike", id, "jsonl"), ".."), { recursive: true });
+  writeFileSync(paths(d.dir).run("pike", id, "prompt"), "the prompt");
+  writeFileSync(paths(d.dir).run("pike", id, "jsonl"), "one\ntwo\nthree\n");
+
+  const whole = await dz(d, ["transcript", "pike"]);
+  expect(whole.out).toContain("── what it did ──\none\ntwo\nthree");
+  expect(whole.out).not.toContain("left out");
+  expect((await dz(d, ["transcript", "pike", "--json"])).json()).not.toHaveProperty("omitted");
+
+  const cut = await dz(d, ["transcript", "pike", "--tail", "2"]);
+  expect(cut.out).toContain("the prompt");
+  expect(cut.out).toContain("── what it did ──\n… 1 earlier line left out\ntwo\nthree");
+  expect((await dz(d, ["transcript", String(id), "--tail=1", "--json"])).json()).toMatchObject({ lines: ["three"], omitted: 2 });
+  expect((await dz(d, ["transcript", "pike", "--tail", "9", "--json"])).json()).toMatchObject({ lines: ["one", "two", "three"], omitted: 0 });
+  expect((await dz(d, ["transcript", "pike", "--tail", "9"])).out).not.toContain("left out");
+
+  for (const bad of ["0", "-1", "1.5", "two", ""]) {
+    const r = await dz(d, ["transcript", "pike", `--tail=${bad}`]);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("--tail needs a positive whole number");
+  }
+}, 30_000);

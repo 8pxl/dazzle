@@ -211,10 +211,12 @@ threads unless you pass `--all`.
 ```sh
 dazzle transcript quagga
 dazzle transcript "$run_id"
+dazzle transcript quagga --tail 20
 ```
 
 A transcript shows a run's full reasoning, commands and output. With a name, it
-shows that agent's latest run. `dazzle sql "SELECT id, started_at, summary FROM
+shows that agent's latest run. `--tail N` shows only the last N lines of the
+output and says how many earlier lines were left out. `dazzle sql "SELECT id, started_at, summary FROM
 runs WHERE agent = 'quagga'"` lists earlier runs. You can also ask the teammate
 directly with a mention.
 
