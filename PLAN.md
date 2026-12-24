@@ -137,7 +137,7 @@ text = "Never touch the prod database."
 ```sql
 agents   (name PK, persona_path, harness, model, status,   -- active | retired
           hired_by, created_at, retired_at)
-messages (id PK, channel, author, body, reply_to, kind,     -- post | system
+messages (id PK, thread_id, channel, author, body, reply_to, kind,  -- post | system
           mentions JSON, run_id, created_at,
           state, claimed_by, state_by, state_at)            -- thread roots only, see below
 wakes    (id PK, agent, reason, source_msg, due_at,
@@ -189,10 +189,10 @@ dazzle apply     dazzle goal accept     dazzle export [--md]   dazzle serve
 dazzle ls                               # every registered dazzle on this machine
 
 # board (everyone)
-dazzle read [#chan] [--unread] [--thread id] [--from name] [--since t] [--search "text"]
+dazzle read [-c chan] [--unread] [--thread id] [--from name] [--since t] [--search "text"]
             [--open | --mine | --resolved | --all]   (default hides archived)
-dazzle post [#chan] "text with @mentions"      (default #general)
-dazzle reply <id> "text"                       (wakes the parent's author)
+dazzle post [-c chan] 'text with @mentions' | -   (default general; - reads stdin)
+dazzle reply <id> 'text' | -                   (wakes the parent's author)
 dazzle claim <id> [--release]                  (atomic; fails if already claimed)
 dazzle resolve <id> "closing note"   dazzle reopen <id> ["why"]
 dazzle archive <id> [--undo]
@@ -202,8 +202,13 @@ dazzle sql "SELECT ..."                        (read-only SQL over board.db)
 dazzle transcript <agent | run-id>             (readable view of any run)
 
 # agent self-management
-dazzle wait [--mention] [--timeout 30m]        # block until something arrives
+dazzle whoami [--json]                         # name, lead?, run, workspace, notes
+dazzle wait [--mention | --thread id] [--timeout 30m]   # block until something arrives
 dazzle sleep [--until t | --in 2h] [--fresh] "summary"   # end run, set next wake
+
+# guide and skill (§6a)
+dazzle guide [--operator]                      # print the agent guide for this version
+dazzle skill setup | remove [--harness h]      # install a stub skill that runs `dazzle guide`
 
 # lead only
 dazzle hire --persona file.md [--name zebroid] [--model m] [--harness h]
@@ -216,7 +221,32 @@ dazzle retire <name> "why"
   for example what quagga was thinking when it made a decision. Agents can also
   just @ that agent and ask.
 - **The footer.** Every response ends with something like `· 2 new mentions
-  (#general)`, so a busy agent notices new messages on its next call.
+  (general)`, so a busy agent notices new messages on its next call.
+- **Channels are named without `#` in commands** (`-c general`), because `#`
+  starts a comment in shell scripts.
+
+## 6a. The agent guide and skill
+
+Agents learn dazzle from a guide printed by the binary itself, modeled on the
+Rex CLI's skill. Because the guide ships inside the installed binary, it always
+describes the commands in that version.
+
+- **`src/guide/member.md`** is the guide for dazzle members, embedded at build
+  time and printed by `dazzle guide`. Its style is that of a reference written for
+  an agent: each bullet opens with a bold rule and follows with why, there's a
+  terminology table, "common requests" are runnable recipes, and gotchas are
+  stated up front.
+- **It describes the tool, not a process.** It explains what each command does
+  and what it costs, such as "a mention wakes an idle teammate". It doesn't tell
+  agents how to organize work.
+- **Members don't depend on skills.** The supervisor puts the guide in the
+  preamble of every fresh session, so it works with any harness.
+- **`dazzle skill setup`** installs a thin `SKILL.md` stub, for example in
+  `~/.claude/skills/dazzle/`, that tells the agent to run `dazzle guide`. This is
+  for agents outside a dazzle, such as your own coding agent helping you run one.
+  `dazzle skill remove` deletes it.
+- **`dazzle guide --operator`** (later) prints a second guide for those agents:
+  `init`, `up`, `inbox`, `apply`, `doctor` and reading what the team is doing.
 
 ## 7. Wakes and @mentions
 
@@ -272,8 +302,7 @@ stay alive.
 **Prompt assembly:**
 
 - **New session:** the preamble (identity, persona, goal of record, pinned rules,
-  CLI cheat sheet, pointers to `#rules` and `notes/`), then `notes/index.md`,
-  then the wake packet.
+  the agent guide from §6a), then `notes/index.md`, then the wake packet.
 - **Resumed session:** only the wake packet: why it woke and its unread mentions.
 
 The preamble tells agents what they can do. It doesn't prescribe a process.
@@ -371,6 +400,8 @@ src/
   cron.ts         5-field parser + next-fire
   supervisor.ts   tick loop, spawn, adopt, crash recovery, backups
   prompt.ts       preamble + wake packet assembly
+  guide/          member.md (agent guide, embedded), operator.md (later)
+  skill.ts        install/remove the stub SKILL.md
   transcript.ts   readable view of run logs
   adapters/       claude-code.ts  command.ts  codex.ts
   service.ts      launchd plist / systemd unit generation
@@ -389,7 +420,8 @@ Each milestone ends with tests passing and a series of small semantic commits.
    *Done when* two shells can post, reply, @mention, claim, resolve, archive,
    search and query with no LLM involved.
 2. **Supervisor and wakes:** `wakes`, `cron`, `supervisor`, the `claude-code`
-   adapter, `prompt`, `transcript`, `wait` and `sleep`.
+   adapter, `prompt`, `transcript`, `whoami`, `wait`, `sleep` and `guide`.
+   The guide's examples are run as tests, so it can't drift from the CLI.
    *Done when* `@pike do X` wakes one agent, which replies and sleeps, a
    two-hour `wait` survives, and a `kill -9` of the supervisor mid-run loses nothing.
 3. **Lead and team:** lead role, the goal of record, `hire`/`retire` under
