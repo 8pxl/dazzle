@@ -1,0 +1,56 @@
+// Claude Code, headless: `claude -p` with the prompt on stdin and one JSON event per output line.
+import { shq } from "../dir";
+import type { Adapter } from "./index";
+
+const DAY = String(24 * 60 * 60 * 1000);
+
+const clip = (s: string, n = 4000) => (s.length > n ? `${s.slice(0, n)}\n… (${s.length - n} more characters)` : s);
+const indent = (s: string) => s.replace(/^/gm, "    ");
+
+function block(b: any): string | null {
+  if (b.type === "text") return b.text;
+  if (b.type === "thinking") return b.thinking ? `(thinking) ${b.thinking}` : null;
+  if (b.type === "tool_use") return b.name === "Bash" ? `$ ${b.input?.command}` : `[${b.name}] ${JSON.stringify(b.input)}`;
+  if (b.type === "tool_result") {
+    const c = typeof b.content === "string" ? b.content : (b.content ?? []).map((x: any) => x.text ?? `[${x.type}]`).join("\n");
+    return c ? indent(clip(c)) : null;
+  }
+  return null;
+}
+
+export const claudeCode: Adapter = {
+  command: (o) =>
+    [
+      "claude", "-p", "--output-format", "stream-json", "--verbose",
+      ...(o.model ? ["--model", o.model] : []),
+      ...(o.effort ? ["--effort", o.effort] : []),
+      ...(o.permissionMode ? ["--permission-mode", o.permissionMode] : []),
+      ...(o.sessionId ? ["--resume", o.sessionId] : []),
+    ]
+      .map(shq)
+      .join(" ") + ` < ${shq(o.promptFile)}`,
+  // No turn limit is ever passed. Shell timeouts are raised so a long `dazzle wait` isn't cut short.
+  env: { BASH_DEFAULT_TIMEOUT_MS: DAY, BASH_MAX_TIMEOUT_MS: DAY },
+  // A supervisor started from inside a Claude Code session must not pass that session on.
+  strip: /^(CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_AGENT_SDK_VERSION|AI_AGENT|CLAUDE_CODE_(ENTRYPOINT|EXECPATH|SESSION|CHILD|MESSAGING|PERSONS|STARTER))/,
+  parse(line) {
+    let e: any;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      return line.trim() ? { text: line } : null;
+    }
+    if (e.type === "system" && e.subtype === "init") return { sessionId: e.session_id };
+    if (e.type === "assistant" || e.type === "user") {
+      const content = e.message?.content;
+      const text = (typeof content === "string" ? [content] : (content ?? []).map(block)).filter(Boolean).join("\n");
+      return text ? { text } : null;
+    }
+    if (e.type === "result") {
+      const u = e.usage ?? {};
+      const tokens = (u.input_tokens ?? 0) + (u.output_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
+      return { sessionId: e.session_id, usd: e.total_cost_usd, tokens, text: e.is_error ? `(the run ended with an error) ${e.result ?? e.subtype}` : undefined };
+    }
+    return null;
+  },
+};
