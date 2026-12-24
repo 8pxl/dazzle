@@ -1,0 +1,272 @@
+// The board: messages, threads and their state, mentions, read cursors and search.
+import type { Database } from "bun:sqlite";
+import { getMeta } from "./db";
+import { fail } from "./dir";
+import { now } from "./time";
+import { consume, enqueue } from "./wakes";
+
+export type Msg = {
+  id: number;
+  thread_id: number;
+  channel: string;
+  author: string;
+  body: string;
+  reply_to: number | null;
+  kind: "post" | "system";
+  mentions: string[];
+  created_at: string;
+  state: string | null; // the thread's state, on every message of the thread
+  claimed_by: string | null;
+  replies?: number;
+};
+
+/** Who is acting. The human's `name` is their handle; in mentions and wakes they are always "human". */
+export type Who = { name: string; human: boolean; run?: number | null };
+const key = (w: Who) => (w.human ? "human" : w.name);
+
+export type Team = { human: string; lead: string | null; active: Set<string>; all: Set<string> };
+
+export function team(db: Database): Team {
+  const rows = db.query("SELECT name, role, status FROM agents").all() as { name: string; role: string; status: string }[];
+  const raw = getMeta(db, "formula");
+  return {
+    human: raw ? (JSON.parse(raw).human as string) : "human",
+    lead: rows.find((a) => a.role === "lead" && a.status === "active")?.name ?? null,
+    active: new Set(rows.filter((a) => a.status === "active").map((a) => a.name)),
+    all: new Set(rows.map((a) => a.name)),
+  };
+}
+
+const SELECT = `SELECT m.id, m.thread_id, m.channel, m.author, m.body, m.reply_to, m.kind, m.mentions, m.created_at,
+  r.state, r.claimed_by FROM messages m JOIN messages r ON r.id = m.thread_id`;
+const row = (r: any): Msg => ({ ...r, mentions: JSON.parse(r.mentions) });
+
+export function getMsg(db: Database, id: number): Msg {
+  const r = Number.isInteger(id) ? db.query(`${SELECT} WHERE m.id = ?`).get(id) : null;
+  return r ? row(r) : fail(`no message with ID ${id}`);
+}
+
+export function cleanChannel(s: string): string {
+  const c = s.replace(/^#/, "").toLowerCase();
+  return /^[a-z0-9][a-z0-9_-]{0,40}$/.test(c) ? c : fail(`"${s}" can't be a channel name: use lowercase letters, digits, - and _`);
+}
+
+/** @names in a body, resolved against the team. `@all` is every active agent; the human's handle is "human". */
+export function resolveMentions(body: string, t: Team): { names: string[]; unknown: string[] } {
+  const names = new Set<string>(), unknown = new Set<string>();
+  for (const [, raw] of body.matchAll(/(?<![\w@/.`-])@([a-z][a-z0-9_-]*)/gi)) {
+    const n = raw!.toLowerCase().replace(/[-_]+$/, "");
+    if (n === "all") for (const a of t.active) names.add(a);
+    else if (n === "lead") t.lead && names.add(t.lead);
+    else if (n === "human" || n === t.human) names.add("human");
+    else if (t.active.has(n)) names.add(n);
+    else unknown.add(n);
+  }
+  return { names: [...names], unknown: [...unknown] };
+}
+
+/**
+ * A system notice. `wake` names agents (or "human") who should be woken by it.
+ * Outside `log` a notice starts an open thread, so it can be replied to, resolved and archived.
+ */
+export function notice(db: Database, channel: string, body: string, wake: string[] = []): number {
+  const { lastInsertRowid } = db.run("INSERT INTO messages (thread_id, channel, author, body, kind, created_at, state) VALUES (0, ?, 'system', ?, 'system', ?, ?)", [
+    channel, body, now(), channel === "log" ? null : "open",
+  ]);
+  const id = Number(lastInsertRowid);
+  db.run("UPDATE messages SET thread_id = id WHERE id = ?", [id]);
+  for (const a of new Set(wake)) enqueue(db, a, "system", id);
+  return id;
+}
+
+/** The audit log: a system message in the `log` channel. */
+export const log = (db: Database, body: string, wake: string[] = []) => notice(db, "log", body, wake);
+
+/** Post a message or a reply, record its mentions and enqueue the wakes it causes. */
+export function post(db: Database, who: Who, o: { channel?: string; body: string; replyTo?: number }): Msg & { unknown: string[] } {
+  const body = o.body.trim();
+  if (!body) fail("the message is empty");
+  return db
+    .transaction(() => {
+      const parent = o.replyTo === undefined ? null : getMsg(db, o.replyTo);
+      const channel = parent ? parent.channel : cleanChannel(o.channel ?? "general");
+      const t = team(db);
+      const { names, unknown } = resolveMentions(body, t);
+      const { lastInsertRowid } = db.run(
+        "INSERT INTO messages (thread_id, channel, author, body, reply_to, mentions, run_id, created_at, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [parent?.thread_id ?? 0, channel, who.name, body, parent?.id ?? null, JSON.stringify(names), who.run ?? null, now(), parent ? null : "open"],
+      );
+      const id = Number(lastInsertRowid);
+      if (!parent) db.run("UPDATE messages SET thread_id = id WHERE id = ?", [id]);
+
+      // Who this wakes, and why. A later reason replaces an earlier one for the same person.
+      const wakes = new Map<string, string>();
+      if (who.human && t.lead) wakes.set(t.lead, "human");
+      if (channel === "human") wakes.set("human", "mention");
+      if (parent && parent.kind === "post") wakes.set(t.all.has(parent.author) ? parent.author : "human", "reply");
+      for (const n of names) wakes.set(n, "mention");
+      wakes.delete(key(who));
+      for (const [a, reason] of wakes) if (a === "human" || t.active.has(a)) enqueue(db, a, reason, id);
+      return { ...getMsg(db, id), unknown };
+    })
+    .immediate();
+}
+
+// ---- thread state ----
+
+const title = (m: Msg) => {
+  const line = m.body.split("\n")[0]!;
+  return `#${m.id} "${line.length > 60 ? line.slice(0, 57) + "..." : line}"`;
+};
+
+/** Run a state change on the thread containing `id`. `change` returns the log line, or fails. */
+function transition(db: Database, id: number, change: (root: Msg) => string): Msg {
+  return db
+    .transaction(() => {
+      const root = getMsg(db, getMsg(db, id).thread_id);
+      if (root.state === null) fail(`#${root.id} is a log entry, not a thread`);
+      log(db, change(root));
+      return getMsg(db, root.id);
+    })
+    .immediate();
+}
+
+function setState(db: Database, who: Who, root: Msg, state: string, claimedBy: string | null, extra = "") {
+  db.run(`UPDATE messages SET state = ?, claimed_by = ?, state_by = ?, state_at = ?${extra} WHERE id = ?`, [state, claimedBy, who.name, now(), root.id]);
+}
+
+export function claim(db: Database, who: Who, id: number): Msg {
+  return transition(db, id, (root) => {
+    // The WHERE clause is the guarantee: of two concurrent claims, exactly one changes a row.
+    const { changes } = db.run("UPDATE messages SET state = 'claimed', claimed_by = ?, state_by = ?, state_at = ? WHERE id = ? AND state = 'open' AND claimed_by IS NULL", [
+      who.name, who.name, now(), root.id,
+    ]);
+    if (!changes) {
+      if (root.state === "claimed") fail(root.claimed_by === who.name ? `you already hold #${root.id}` : `#${root.id} is already claimed by ${root.claimed_by}`);
+      fail(`#${root.id} is ${root.state}. ${root.state === "resolved" ? `Reopen it first: dazzle reopen ${root.id}` : `Unarchive it first: dazzle archive ${root.id} --undo`}`);
+    }
+    return `${who.name} claimed ${title(root)}`;
+  });
+}
+
+export function release(db: Database, who: Who, id: number): Msg {
+  return transition(db, id, (root) => {
+    if (root.state !== "claimed") fail(`#${root.id} isn't claimed`);
+    if (root.claimed_by !== who.name && !who.human) fail(`#${root.id} is claimed by ${root.claimed_by}. Only they or the human can release it.`);
+    setState(db, who, root, "open", null);
+    return `${who.name} released ${title(root)}`;
+  });
+}
+
+export function resolve(db: Database, who: Who, id: number, note: string): Msg {
+  if (!note.trim()) fail("resolve needs a closing note: dazzle resolve ID 'what was done, and how to check it'");
+  const root = transition(db, id, (root) => {
+    if (root.state === "resolved") fail(`#${root.id} is already resolved`);
+    if (root.state === "archived") fail(`#${root.id} is archived. Unarchive it first: dazzle archive ${root.id} --undo`);
+    setState(db, who, root, "resolved", null);
+    return `${who.name} resolved ${title(root)}`;
+  });
+  post(db, who, { body: note, replyTo: root.id });
+  return root;
+}
+
+export function reopen(db: Database, who: Who, id: number, why?: string): Msg {
+  const root = transition(db, id, (root) => {
+    if (root.state !== "resolved") fail(`#${root.id} is ${root.state}, not resolved`);
+    setState(db, who, root, "open", null);
+    return `${who.name} reopened ${title(root)}`;
+  });
+  if (why?.trim()) post(db, who, { body: why, replyTo: root.id });
+  return root;
+}
+
+export function archive(db: Database, who: Who, id: number, undo = false): Msg {
+  return transition(db, id, (root) => {
+    if (undo) {
+      if (root.state !== "archived") fail(`#${root.id} isn't archived`);
+      const { prev_state: prev } = db.query("SELECT prev_state FROM messages WHERE id = ?").get(root.id) as { prev_state: string | null };
+      setState(db, who, root, prev ?? "open", root.claimed_by, ", prev_state = NULL");
+      return `${who.name} unarchived ${title(root)}`;
+    }
+    if (root.state === "archived") fail(`#${root.id} is already archived`);
+    setState(db, who, root, "archived", root.claimed_by, ", prev_state = state");
+    return `${who.name} archived ${title(root)}`;
+  });
+}
+
+// ---- reading ----
+
+export type Filter = {
+  channel?: string;
+  unread?: boolean;
+  thread?: number;
+  from?: string;
+  since?: string; // ISO
+  search?: string;
+  state?: "open" | "mine" | "resolved"; // lists threads rather than messages
+  all?: boolean; // include archived threads
+  limit?: number;
+};
+
+/**
+ * Messages matching a filter, oldest first. `more` counts matches left out by the limit.
+ * The `log` channel is left out unless asked for by name, by thread or by search.
+ * Archived threads are left out unless `all` is set or the thread is asked for by ID.
+ */
+export function read(db: Database, who: Who, f: Filter): { msgs: Msg[]; more: number } {
+  const where: string[] = [], args: (string | number)[] = [];
+  const and = (sql: string, ...a: (string | number)[]) => (where.push(sql), args.push(...a));
+  if (f.channel) and("m.channel = ?", cleanChannel(f.channel));
+  else if (f.thread === undefined && !f.search) and("m.channel != 'log'");
+  if (f.thread !== undefined) and("m.thread_id = ?", getMsg(db, f.thread).thread_id);
+  else if (!f.all) and("r.state IS NOT 'archived'");
+  if (f.unread) and("m.author != ? AND m.id > coalesce((SELECT last_id FROM cursors c WHERE c.agent = ? AND c.channel = m.channel), 0)", who.name, key(who));
+  if (f.from) and("m.author = ?", f.from.replace(/^@/, "").toLowerCase());
+  if (f.since) and("m.created_at >= ?", f.since);
+  if (f.search) and("m.body LIKE ? ESCAPE '\\'", `%${f.search.replace(/[\\%_]/g, "\\$&")}%`);
+  if (f.state) and("m.id = m.thread_id");
+  if (f.state === "open") and("m.state = 'open'");
+  if (f.state === "resolved") and("m.state = 'resolved'");
+  if (f.state === "mine") and("m.state = 'claimed' AND m.claimed_by = ?", who.name);
+
+  const cond = where.length ? `WHERE ${where.join(" AND ")}` : "";
+  const limit = f.limit ?? 50;
+  const { n } = db.query(`SELECT count(*) AS n FROM messages m JOIN messages r ON r.id = m.thread_id ${cond}`).get(...args) as { n: number };
+  // Unread shows the oldest first so that nothing is skipped; everything else shows the latest.
+  const order = f.unread ? "ASC" : "DESC";
+  const replies = f.state ? ", (SELECT count(*) FROM messages x WHERE x.thread_id = m.id AND x.id != m.id) AS replies" : "";
+  const msgs = (db.query(`${SELECT.replace(" FROM", `${replies} FROM`)} ${cond} ORDER BY m.id ${order} LIMIT ?`).all(...args, limit) as any[]).map(row);
+  if (!f.unread) msgs.reverse();
+  return { msgs, more: n - msgs.length };
+}
+
+/**
+ * Record that `who` has seen these messages: they stop counting as waiting, and with `cursors`
+ * each channel's read position moves up to the newest one shown.
+ */
+export function markSeen(db: Database, who: Who, msgs: Msg[], cursors: boolean): void {
+  if (!msgs.length) return;
+  db.transaction(() => {
+    consume(db, key(who), msgs.map((m) => m.id), who.run ?? null);
+    if (!cursors) return;
+    const top = new Map<string, number>();
+    for (const m of msgs) top.set(m.channel, Math.max(top.get(m.channel) ?? 0, m.id));
+    for (const [channel, id] of top) setCursor(db, key(who), channel, id);
+  }).immediate();
+}
+
+export function setCursor(db: Database, agent: string, channel: string, id: number): void {
+  db.run("INSERT INTO cursors (agent, channel, last_id) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET last_id = max(last_id, excluded.last_id)", [agent, channel, id]);
+}
+
+/** The human's inbox: the `human` channel plus anything that mentions them, newest threads last. */
+export function inbox(db: Database, all: boolean, limit = 50): (Msg & { new: boolean })[] {
+  const rows = db
+    .query(
+      `${SELECT.replace(" FROM", ", EXISTS (SELECT 1 FROM wakes w WHERE w.agent = 'human' AND w.status = 'pending' AND w.source_msg = m.id) AS new FROM")}
+       WHERE (m.channel = 'human' OR EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value = 'human'))
+       ${all ? "" : "AND r.state IN ('open', 'claimed')"} ORDER BY m.id DESC LIMIT ?`,
+    )
+    .all(limit) as any[];
+  return rows.reverse().map((r) => ({ ...row(r), new: !!r.new }));
+}
