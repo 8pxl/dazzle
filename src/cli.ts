@@ -3,7 +3,7 @@
 import type { Database } from "bun:sqlite";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { type Agent, getAgent, hire, retire, token, workspace } from "./agents";
+import { type Agent, getAgent, hire, retire, roster, token, workspace } from "./agents";
 import * as board from "./board";
 import { getMeta, openDb } from "./db";
 import { Fail, fail, findDir, paths, registered } from "./dir";
@@ -394,14 +394,7 @@ const COMMANDS: Record<string, Cmd> = {
       const c = ctx();
       const { supervisorPid } = await import("./supervisor");
       const { goalState } = await import("./setup");
-      const agents = c.db
-        .query(
-          `SELECT a.name, a.role, r.id AS run, r.started_at,
-             (SELECT min(due_at) FROM wakes w WHERE w.agent = a.name AND w.status = 'pending') AS next_wake,
-             (SELECT summary FROM runs s WHERE s.agent = a.name AND s.summary IS NOT NULL ORDER BY s.id DESC LIMIT 1) AS last_summary
-           FROM agents a LEFT JOIN runs r ON r.agent = a.name AND r.status = 'running' WHERE a.status = 'active' ORDER BY a.role, a.created_at`,
-        )
-        .all() as { name: string; role: string; run: number | null; started_at: string | null; next_wake: string | null; last_summary: string | null }[];
+      const agents = roster(c.db);
       const threads = Object.fromEntries((c.db.query("SELECT state, count(*) AS n FROM messages WHERE state IS NOT NULL GROUP BY state").all() as { state: string; n: number }[]).map((r) => [r.state, r.n]));
       const s = {
         dazzle: c.formula.name,
@@ -496,6 +489,24 @@ const COMMANDS: Record<string, Cmd> = {
       emit({ removed: file }, file ? `Removed ${file}` : "The dazzle skill wasn't installed.");
     },
   },
+  serve: {
+    usage: "dazzle serve [--port N] [--host HOST]",
+    about:
+      "A web page for watching the board and posting to it as the human. It listens on this machine only (127.0.0.1:4242).\n" +
+      "Whoever can reach the page can post as you: there is no login. --host 0.0.0.0 opens it to your network, so only do that on one you trust.",
+    vals: ["port", "host"],
+    async run(a) {
+      const c = humanOnly(ctx(), "serve");
+      const port = a.f.port === undefined ? 4242 : Number(a.f.port);
+      if (!Number.isInteger(port) || port < 0 || port > 65535) fail(`--port needs a number, got "${a.f.port}"`);
+      const { LOCAL, serve } = await import("./serve");
+      const host = (a.f.host as string) ?? "127.0.0.1";
+      const server = serve(c.dir, { port, host });
+      console.log(`${c.formula.name}: http://${host.includes(":") ? `[${host}]` : host}:${server.port}`);
+      if (!LOCAL.has(host)) console.log(`warning: listening on ${host}. Anyone who can reach this port can read the board and post as ${c.formula.human}.`);
+      cached = undefined; // it runs until stopped, so there is no footer to print
+    },
+  },
   ls: {
     usage: "dazzle ls",
     about: "Every dazzle on this machine, with whether its supervisor is running.",
@@ -541,7 +552,7 @@ const COMMANDS: Record<string, Cmd> = {
 };
 
 const GROUPS: [string, string[]][] = [
-  ["Setup and ops (the human)", ["init", "up", "down", "status", "pause", "resume", "apply", "goal", "install", "uninstall", "doctor", "export", "ls", "skill"]],
+  ["Setup and ops (the human)", ["init", "up", "down", "status", "pause", "resume", "apply", "goal", "install", "uninstall", "doctor", "export", "serve", "ls", "skill"]],
   ["The board (everyone)", ["read", "post", "reply", "claim", "resolve", "reopen", "archive", "inbox", "human", "sql", "transcript"]],
   ["For agents", ["whoami", "wait", "sleep", "guide"]],
   ["The lead", ["hire", "retire"]],

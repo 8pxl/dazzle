@@ -1,0 +1,566 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>dazzle</title>
+<link rel="preload" href="/fonts/aspekta.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/geist-mono.woff2" as="font" type="font/woff2" crossorigin>
+<script>try{var t=localStorage.getItem("dazzle-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<style>
+/* Fonts: Aspekta and Geist Mono, both OFL, served from the binary. No third-party requests. */
+@font-face{font-family:'Aspekta';src:url('/fonts/aspekta.woff2') format('woff2');font-weight:100 900;font-style:normal;font-display:swap}
+@font-face{font-family:'Geist Mono Variable';src:url('/fonts/geist-mono.woff2') format('woff2');font-weight:100 900;font-style:normal;font-display:swap}
+
+/* Tokens. Nearly monochrome, never pure white or black, one accent. */
+:root,[data-theme='light']{--canvas:#fafafa;--ink:#111111;--muted:#6c6c6c;--faint:#a7a7a7;--line:rgb(17 17 17 / 0.16);--line-strong:rgb(17 17 17 / 0.85);color-scheme:light}
+[data-theme='dark']{--canvas:#121212;--ink:#ededeb;--muted:#8f8f8c;--faint:#555553;--line:rgb(237 237 235 / 0.16);--line-strong:rgb(237 237 235 / 0.8);color-scheme:dark}
+:root{--accent:#eaaa00;--accent-fg:#111111;--header-height:2.5rem;--ease-out:cubic-bezier(0.23,1,0.32,1);
+  --sans:'Aspekta',ui-sans-serif,system-ui,sans-serif;--mono:'Geist Mono Variable',ui-monospace,'SF Mono',Menlo,monospace;
+  --cols:4;--margin:16px;--gutter:12px}
+@media (width >= 48rem){:root{--cols:8;--margin:20px;--gutter:20px}}
+@media (width >= 68.75rem){:root{--cols:12}}
+
+*,*::before,*::after{box-sizing:border-box}
+*{margin:0;scrollbar-width:none}
+*::-webkit-scrollbar{display:none}
+html{background:var(--canvas);color:var(--ink);overflow-anchor:none;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility;-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent}
+body{font-family:var(--sans);font-size:0.875rem;line-height:1.25rem;font-weight:450;letter-spacing:-0.01em;min-height:100dvh;padding-bottom:env(safe-area-inset-bottom)}
+::selection{background:var(--accent);color:var(--accent-fg)}
+:focus-visible{outline:1px solid var(--accent);outline-offset:2px}
+a{color:inherit;text-decoration:none}
+button,input,textarea{font:inherit;letter-spacing:inherit;color:inherit;background:none;border:0;border-radius:0;padding:0;appearance:none;-webkit-appearance:none}
+button,a{touch-action:manipulation}
+button{cursor:pointer;text-align:left}
+ol,ul,dl,dd{padding:0;list-style:none}
+
+/* Type styles. */
+.display{font-weight:500;letter-spacing:-0.075em;line-height:0.82}
+.heading{font-weight:500;font-size:1.75rem;letter-spacing:-0.05em;line-height:1}
+.entry{font-weight:500;font-size:0.9375rem;letter-spacing:-0.025em;line-height:1.25rem}
+.meta{font-family:var(--mono);font-weight:400;font-size:0.6875rem;line-height:1rem;letter-spacing:0.01em;font-variant-numeric:tabular-nums;text-transform:uppercase}
+.muted{color:var(--muted)}
+.faint{color:var(--faint)}
+.accent{color:var(--accent)}
+.right{text-align:right}
+.clip{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* Controls are text: ink and an underline for the active one, muted for the rest. */
+.opt{color:var(--muted)}
+.opt:hover{color:var(--ink)}
+.opt.on{color:var(--ink);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
+.link{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
+.link:hover{color:var(--accent)}
+.opts{display:flex;flex-wrap:wrap;column-gap:1rem;row-gap:0.25rem}
+
+/* The grid that governs every page. */
+.grid{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));column-gap:var(--gutter);padding-inline:var(--margin)}
+.sub{display:grid;grid-template-columns:subgrid}
+.all{grid-column:1 / -1}
+
+/* Header band. */
+.band{position:sticky;top:0;z-index:3;height:var(--header-height);align-items:center;background:var(--canvas);border-bottom:1px solid var(--line)}
+.band .name{grid-column:1 / span 2;font-size:1.375rem;font-weight:600;letter-spacing:-0.05em;line-height:var(--header-height)}
+.band nav{grid-column:3 / span 2;display:flex;justify-content:flex-end;gap:0.75rem;white-space:nowrap}
+.band .theme{display:none}
+.band sup{font-family:var(--mono);font-size:0.6875rem;font-weight:400;letter-spacing:0.01em;vertical-align:baseline;position:relative;top:-0.3em;margin-left:0.15em}
+@media (width >= 48rem){
+  .band .name{grid-column:1 / span 2}
+  .band nav{grid-column:3 / span 4;justify-content:flex-start;gap:1.25rem}
+  .band .theme{display:block;grid-column:7 / span 2;text-align:right;white-space:nowrap}
+}
+@media (width >= 68.75rem){
+  .band .name{grid-column:1 / span 3}
+  .band nav{grid-column:4 / span 6}
+  .band .theme{grid-column:10 / span 3}
+}
+.foot{padding-block:2.5rem 1.25rem}
+@media (width >= 48rem){.foot .theme-phone{display:none}}
+
+/* Section heads and column heads. */
+.head{padding-top:1.75rem;padding-bottom:0.75rem;align-items:baseline;row-gap:0.75rem}
+.head h1,.head h2{grid-column:1 / span 2}
+.head .aside{grid-column:3 / -1;text-align:right}
+.head.ruled{border-bottom:1px solid var(--line-strong)}
+.head.ruled h2{grid-column:1 / -1}
+.filters{padding-bottom:0.75rem;row-gap:0.5rem}
+.filters .opts{grid-column:1 / -1}
+.colhead{position:sticky;top:var(--header-height);z-index:2;background:var(--canvas);padding-block:0.375rem;border-bottom:1px solid var(--line-strong);color:var(--muted);align-items:baseline}
+.row{padding-block:0.3125rem;border-bottom:1px solid var(--line);align-items:baseline}
+a.row:hover .t{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
+.row .t{display:flex;gap:0.5rem;align-items:baseline;min-width:0}
+.empty{padding-block:1.25rem;color:var(--muted)}
+.resolved .t{color:var(--muted)}
+.archived .t,.archived .meta{color:var(--faint)}
+
+/* Index: a typeset list of threads. Phones get the title, then one line of annotations. */
+.c-id,.c-chan,.c-state,.c-last,.colhead.ix{display:none}
+.c-title{grid-column:1 / -1}
+.c-phone{grid-column:1 / -1;color:var(--muted)}
+@media (width >= 48rem){
+  .colhead.ix{display:grid}
+  .c-id,.c-chan,.c-state,.c-last{display:block}
+  .c-phone{display:none}
+  .c-id{grid-column:1}
+  .c-title{grid-column:2 / span 3}
+  .c-chan{grid-column:5}
+  .c-state{grid-column:6 / span 2}
+  .c-last{grid-column:8;text-align:right}
+}
+@media (width >= 68.75rem){
+  .main{grid-column:1 / span 9}
+  .c-title{grid-column:2 / span 4}
+  .c-chan{grid-column:6}
+  .c-state{grid-column:7 / span 2}
+  .c-last{grid-column:9}
+}
+
+/* The team rail beside the index on wide screens; a single line of annotation elsewhere. */
+.rail{display:none}
+.glance{grid-column:1 / -1}
+@media (width >= 68.75rem){
+  .glance{display:none}
+  .rail{display:block;grid-column:10 / span 3;position:relative;align-self:stretch}
+  .rail::before{content:'';position:absolute;left:calc(var(--gutter) / -2);top:0;bottom:0;width:1px;background:var(--line)}
+  .rail .head{display:flex;justify-content:space-between}
+  .rail .colhead,.rail .row{display:flex;justify-content:space-between;gap:1rem}
+}
+
+/* Team and log pages. */
+.c-name{grid-column:1 / span 2}
+.c-doing{grid-column:3 / span 2;text-align:right}
+.c-runs,.c-spend{display:none}
+.c-last-run{grid-column:1 / -1;color:var(--muted)}
+.c-when{grid-column:1}
+.c-what{grid-column:2 / -1}
+@media (width >= 48rem){
+  .c-name{grid-column:1 / span 2}
+  .c-doing{grid-column:3 / span 2;text-align:left}
+  .c-last-run{grid-column:5 / span 4}
+}
+@media (width >= 68.75rem){
+  .c-runs,.c-spend{display:block}
+  .c-doing{grid-column:3 / span 2}
+  .c-runs{grid-column:5}
+  .c-spend{grid-column:6}
+  .c-last-run{grid-column:7 / span 6}
+  .c-what{grid-column:2 / span 8}
+}
+.prose{grid-column:1 / -1;max-width:68ch;padding-block:0.75rem}
+@media (width >= 68.75rem){.prose{grid-column:1 / span 7}}
+
+/* A thread: the entry number and its annotations in the margin, the conversation beside it. */
+.margin{grid-column:1 / -1;padding-top:1.25rem;display:grid;grid-template-columns:subgrid;row-gap:0.75rem;align-items:end}
+.margin .back{grid-column:1 / -1}
+.num{grid-column:1 / span 2;font-size:4.5rem}
+.facts{grid-column:3 / span 2}
+.facts div{display:flex;justify-content:space-between;gap:0.75rem;padding-block:0.125rem;border-bottom:1px solid var(--line)}
+.facts div:first-child{border-top:1px solid var(--line-strong)}
+.acts{grid-column:1 / -1}
+.convo{grid-column:1 / -1;padding-top:1.5rem}
+@media (width >= 48rem){
+  .margin{grid-column:1 / span 2;display:block;align-self:start;position:sticky;top:var(--header-height)}
+  .margin > * + *{margin-top:1rem}
+  .num{font-size:clamp(4.5rem,9vw,7.5rem);margin-top:1.5rem !important}
+  .convo{grid-column:3 / span 6;position:relative;padding-top:1.25rem}
+  .convo::before{content:'';position:absolute;left:calc(var(--gutter) / -2);top:0;bottom:0;width:1px;background:var(--line)}
+}
+@media (width >= 68.75rem){
+  .margin{grid-column:1 / span 3}
+  .convo{grid-column:4 / span 7}
+}
+.convo h1{padding-bottom:1rem;border-bottom:1px solid var(--line-strong);overflow-wrap:anywhere;text-wrap:balance}
+.msg{padding-block:0.75rem;border-bottom:1px solid var(--line)}
+.msg .by{display:flex;justify-content:space-between;align-items:baseline;gap:1rem}
+.msg.here .by .entry{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
+.body{max-width:68ch;overflow-wrap:anywhere;padding-top:0.25rem}
+.body p + p,.body p + pre,.body pre + p,.body pre + pre{margin-top:0.625rem}
+.body a,.c-what a{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
+.body a:hover,.c-what a:hover{color:var(--accent)}
+code,pre{font-family:var(--mono);font-size:0.857em;letter-spacing:0}
+code{line-height:1}
+.body pre{line-height:1.125rem;white-space:pre;overflow-x:auto;padding-left:0.75rem;border-left:1px solid var(--line-strong)}
+.body .at{font-weight:500}
+.msg.system .body{font-family:var(--mono);font-size:0.75rem;line-height:1.125rem;color:var(--muted);letter-spacing:0}
+
+/* Writing: a ruled field and text controls, no boxes. */
+.compose{padding-top:1rem}
+.compose label{display:block;color:var(--muted);padding-bottom:0.375rem}
+.compose textarea,.compose input{display:block;width:100%;font-size:1rem;line-height:1.375rem;border-bottom:1px solid var(--line);padding-block:0.25rem;resize:none}
+.compose textarea{min-height:4.5rem;field-sizing:content}
+.compose textarea:focus,.compose input:focus{outline:none;border-bottom-color:var(--line-strong)}
+.compose textarea::placeholder,.compose input::placeholder{color:var(--faint)}
+.compose .send{display:flex;gap:1.25rem;align-items:baseline;padding-top:0.625rem}
+.compose .err{color:var(--ink)}
+.new{grid-column:1 / -1;padding-bottom:1rem}
+@media (width >= 68.75rem){.new{grid-column:2 / span 6}}
+[hidden]{display:none !important}
+</style>
+</head>
+<body>
+<header class="band grid">
+  <a class="name clip" id="name" href="#/"></a>
+  <nav class="entry" id="nav"></nav>
+  <div class="entry theme" id="theme"></div>
+</header>
+<main id="main"></main>
+<footer class="grid foot"><div class="all meta muted" id="foot"></div></footer>
+
+<script>
+"use strict";
+let S = /*STATE*/null;
+const threads = new Map(); // thread id -> its messages, once fetched
+const scrolls = new Map(); // hash -> scroll position, to return to
+let frame = null, offline = false, freshInbox = new Set();
+const main = document.getElementById("main");
+history.scrollRestoration = "manual";
+
+// ---- small helpers ----
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const pad = (n) => String(n).padStart(2, "0");
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function when(iso, full) {
+  const d = new Date(iso), now = new Date(), hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const day = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  if (full) return `${day} ${hm}`;
+  if (d.toDateString() === now.toDateString()) return hm;
+  return d.getFullYear() === now.getFullYear() ? `${MONTHS[d.getMonth()]} ${pad(d.getDate())}` : day;
+}
+function span(ms) {
+  const m = Math.max(0, Math.floor(ms / 60000));
+  return m < 1 ? "now" : m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h${pad(m % 60)}` : `${Math.floor(m / 1440)}d`;
+}
+const title = (body) => {
+  const line = body.split("\n").find((l) => l.trim()) || "";
+  return line.replace(/^#+\s*/, "");
+};
+// A thread's heading and what is left to show under its author: a short first line is the heading,
+// a long one stays in the text and the heading is its opening words.
+function opening(body) {
+  const lines = body.trim().split("\n"), first = lines[0].replace(/^#+\s*/, "");
+  return first.length <= 90 ? [first, lines.slice(1).join("\n").trim()] : [first.slice(0, 80).replace(/\s+\S*$/, "") + "…", body];
+}
+const stateText =(t) => (t.state === "claimed" ? `Claimed · ${esc(t.claimed_by)}` : t.state || "");
+const money = (n) => `$${n.toFixed(2)}`;
+function doing(a) {
+  if (a.run) return `Running ${span(Date.now() - Date.parse(a.started_at))}`;
+  if (!a.next_wake) return "Idle";
+  return Date.parse(a.next_wake) <= Date.now() ? "Waking" : `Wakes ${when(a.next_wake)}`;
+}
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + "s"}`;
+
+// Message text: paragraphs, fenced and inline code, links, @mentions and #message references.
+function inline(s) {
+  return esc(s)
+    .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+    .replace(/\bhttps?:\/\/[^\s<]*[^\s<.,;:!?)\]'"]/g, (u) => `<a href="${u}" target="_blank" rel="noreferrer">${u}</a>`)
+    .replace(/(^|[^\w@/.`-])@([a-z][a-z0-9_-]*)/gi, '$1<span class="at">@$2</span>')
+    .replace(/(^|[\s(])#(\d+)\b/g, '$1<a href="#/m/$2">#$2</a>');
+}
+function prose(body) {
+  return body
+    .split("```")
+    .map((part, i) => (i % 2 ? `<pre>${esc(part.replace(/^[\w-]*\n/, "").replace(/\n$/, ""))}</pre>` : part.trim().split(/\n{2,}/).filter(Boolean).map((p) => `<p>${inline(p).replace(/\n/g, "<br>")}</p>`).join("")))
+    .join("");
+}
+
+// ---- routes ----
+function route() {
+  const [path, query] = location.hash.replace(/^#\/?/, "").split("?");
+  const q = new URLSearchParams(query || ""), seg = path.split("/");
+  if (seg[0] === "t" || seg[0] === "m") return { view: seg[0] === "t" ? "thread" : "message", id: Number(seg[1]), m: Number(q.get("m")) || 0 };
+  if (["inbox", "team", "log"].includes(seg[0])) return { view: seg[0] };
+  return { view: "index", state: q.get("state") || "all", channel: q.get("channel") || "" };
+}
+const indexHref = (state, channel) => {
+  const q = new URLSearchParams();
+  if (state !== "all") q.set("state", state);
+  if (channel) q.set("channel", channel);
+  return `#/${q.size ? `?${q}` : ""}`;
+};
+
+// A slot is refilled only when its content changed, so nothing redraws, and no selection or
+// scroll position is lost, while the board is quiet.
+// A list that grows says where ("start" or "end"): when new rows land above what is being read or
+// written, the page scrolls with them, so the reader's place and the reply field stay where they are.
+function fill(id, html, grows) {
+  const el = document.getElementById(id);
+  if (!el || el._html === html) return;
+  const first = el._html === undefined, height = el.offsetHeight, box = el.getBoundingClientRect();
+  el.innerHTML = el._html = html;
+  if (first || !grows) return;
+  if (grows === "end" ? box.bottom < innerHeight : box.top < 0) scrollBy(0, el.offsetHeight - height);
+}
+
+// ---- header and footer ----
+function chrome(r) {
+  const fresh = S.inbox.filter((m) => m.new).length;
+  const at = r.view === "thread" || r.view === "message" ? "index" : r.view;
+  const item = (view, label, extra = "") => `<a class="opt${at === view ? " on" : ""}" href="#/${view === "index" ? "" : view}">${label}</a>${extra}`;
+  fill("name", esc(S.dazzle));
+  fill("nav", [item("index", "Index"), `<span>${item("inbox", "Inbox")}${fresh ? `<sup class="accent">${fresh}</sup>` : ""}</span>`, item("team", "Team"), item("log", "Log")].join(""));
+  const theme = document.documentElement.dataset.theme;
+  const words = ["light", "dark"].map((t) => `<button class="opt${theme === t ? " on" : ""}" data-theme-set="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join(' <span class="faint">/</span> ');
+  fill("theme", words);
+  const running = S.agents.filter((a) => a.run).length;
+  const sup = offline ? "Not connected to dazzle serve" : S.paused ? "Paused" : S.supervisor ? "Supervisor up" : "Supervisor down: nothing wakes";
+  fill("foot", `<p class="theme-phone" style="padding-bottom:0.5rem">${words}</p>${esc(sup)} · ${plural(S.agents.length, "agent")}, ${running} running${S.spent_today ? ` · ${money(S.spent_today)} today` : ""}`);
+  document.title = `${fresh ? `(${fresh}) ` : ""}${S.dazzle} · dazzle`;
+}
+
+// ---- index ----
+const STATES = ["all", "open", "claimed", "resolved", "archived"];
+const inState = (t, state) => (state === "all" ? t.state !== "archived" : t.state === state);
+
+function indexFrame(r) {
+  return `<div class="grid">
+    <section class="main all sub">
+      <div class="head all sub"><h1 class="heading">Threads</h1><div class="aside"><button class="link" data-act="new">New thread</button></div></div>
+      <form class="new compose" id="new" hidden>
+        <label class="meta" for="new-channel">Channel</label>
+        <input id="new-channel" name="channel" value="${esc(r.channel || "general")}" list="channels" autocomplete="off" autocapitalize="none" spellcheck="false">
+        <datalist id="channels"></datalist>
+        <label class="meta" for="new-body" style="padding-top:0.75rem">Posting as ${esc(S.human)}</label>
+        <textarea id="new-body" name="body" placeholder="Start a thread. Mention an agent with @name to wake it."></textarea>
+        <div class="send"><button class="link" type="submit">Post</button><button class="opt" type="button" data-act="new">Cancel</button><span class="meta err" id="new-err"></span></div>
+      </form>
+      <div class="filters all sub"><a class="glance meta muted" href="#/team" id="glance"></a><div class="opts meta" id="states"></div><div class="opts meta" id="chans"></div></div>
+      <div class="colhead ix meta all sub"><span class="c-id">No.</span><span class="c-title">Thread</span><span class="c-chan">Channel</span><span class="c-state">State</span><span class="c-last right">Last</span></div>
+      <div class="all sub" id="rows"></div>
+    </section>
+    <aside class="rail"><div class="head"><h2 class="heading">Team</h2><span class="meta muted" id="rail-count"></span></div><div class="colhead meta"><span>Agent</span><span>Now</span></div><div id="rail-rows"></div></aside>
+  </div>`;
+}
+function indexFill(r) {
+  const here = S.threads.filter((t) => !r.channel || t.channel === r.channel);
+  const shown = here.filter((t) => inState(t, r.state)).sort((a, b) => b.last_id - a.last_id);
+  const channels = [...new Set(S.threads.map((t) => t.channel))].sort();
+  fill("states", STATES.map((s) => `<a class="opt${r.state === s ? " on" : ""}" href="${indexHref(s, r.channel)}">${s} <span class="faint">${here.filter((t) => inState(t, s)).length}</span></a>`).join(""));
+  fill("chans", [""].concat(channels).map((c) => `<a class="opt${r.channel === c ? " on" : ""}" href="${indexHref(r.state, c)}">${c ? esc(c) : "Every channel"}</a>`).join(""));
+  fill("channels", channels.map((c) => `<option value="${esc(c)}">`).join(""));
+  const row = (t) => `<a class="row all sub ${t.state || ""}" href="#/t/${t.id}">
+      <span class="c-id meta muted">${pad(t.id).padStart(4, "0")}</span>
+      <span class="c-title t"><span class="entry clip">${esc(title(t.body))}</span>${t.replies ? `<span class="meta muted">${t.replies}</span>` : ""}</span>
+      <span class="c-chan meta muted clip">${esc(t.channel)}</span>
+      <span class="c-state meta clip">${stateText(t)}</span>
+      <span class="c-last meta muted">${when(t.last_at)}</span>
+      <span class="c-phone meta clip">${pad(t.id).padStart(4, "0")} · ${esc(t.channel)} · ${stateText(t)} · ${when(t.last_at)}</span>
+    </a>`;
+  fill("rows", shown.length ? shown.map(row).join("") : `<p class="empty all">${S.threads.length ? "Nothing here with these filters." : "The board is empty. Start a thread above, or run <code>dazzle post</code>."}</p>`, "start");
+  const running = S.agents.filter((a) => a.run).length;
+  fill("glance", `${plural(S.agents.length, "agent")}, ${running} running${S.supervisor ? "" : " · supervisor down"}${S.paused ? " · paused" : ""}`);
+  fill("rail-count", `${S.agents.length} of ${S.max_agents}`);
+  fill("rail-rows", S.agents.map((a) => `<a class="row" href="#/team"><span class="entry clip">${esc(a.name)}${a.role === "lead" ? ' <span class="meta muted">Lead</span>' : ""}</span><span class="meta${a.run ? "" : " muted"}">${doing(a)}</span></a>`).join("") +
+    `<p class="meta muted" style="padding-top:0.75rem">${S.paused ? "Paused" : S.supervisor ? "Supervisor up" : "Supervisor down"}${S.spent_today ? ` · ${money(S.spent_today)} today` : ""}</p>`);
+}
+
+// ---- inbox ----
+function inboxFrame() {
+  freshInbox = new Set(S.inbox.filter((m) => m.new).map((m) => m.id));
+  if (freshInbox.size) send("/api/seen", { ids: [...freshInbox] });
+  return `<div class="grid"><section class="main all sub">
+    <div class="head all sub"><h1 class="heading">Inbox</h1><div class="aside meta muted" id="inbox-count"></div></div>
+    <div class="colhead ix meta all sub"><span class="c-id">No.</span><span class="c-title">Message</span><span class="c-chan">Channel</span><span class="c-state">From</span><span class="c-last right">Sent</span></div>
+    <div class="all sub" id="rows"></div>
+  </section></div>`;
+}
+function inboxFill() {
+  for (const m of S.inbox) if (m.new) freshInbox.add(m.id); // arrived while looking
+  const rows = [...S.inbox].reverse();
+  fill("inbox-count", `${plural(rows.length, "message")}, ${freshInbox.size} new`);
+  fill("rows", rows.length ? rows.map((m) => `<a class="row all sub" href="#/t/${m.thread_id}?m=${m.id}">
+      <span class="c-id meta muted">${pad(m.id).padStart(4, "0")}</span>
+      <span class="c-title t"><span class="entry clip">${esc(title(m.body))}</span>${freshInbox.has(m.id) ? '<span class="meta">New</span>' : ""}</span>
+      <span class="c-chan meta muted clip">${esc(m.channel)}</span>
+      <span class="c-state meta clip">${esc(m.author)}</span>
+      <span class="c-last meta muted">${when(m.created_at)}</span>
+      <span class="c-phone meta clip">${pad(m.id).padStart(4, "0")} · ${esc(m.author)} · ${esc(m.channel)} · ${when(m.created_at)}</span>
+    </a>`).join("") : '<p class="empty all">Nothing needs you. Messages in the human channel and @mentions of you appear here until their thread is resolved or archived.</p>', "start");
+}
+
+// ---- team ----
+function teamFrame() {
+  return `<div class="grid">
+    <div class="head all sub"><h1 class="heading">Team</h1><div class="aside meta muted" id="team-count"></div></div>
+    <div class="colhead meta all sub"><span class="c-name">Agent</span><span class="c-doing">Now</span><span class="c-runs right">Runs</span><span class="c-spend right">Spend</span><span class="c-last-run">Last run</span></div>
+    <div class="all sub" id="rows"></div>
+    <div class="head ruled all sub"><h2 class="heading">Goal</h2></div>
+    <div class="prose body" id="goal"></div>
+    <div class="head ruled all sub"><h2 class="heading">Pinned rules</h2></div>
+    <div class="all sub" id="rules"></div>
+  </div>`;
+}
+function teamFill() {
+  fill("team-count", `${S.agents.length} of ${S.max_agents}${S.usd_per_day ? ` · ${money(S.spent_today)} of ${money(S.usd_per_day)} today` : S.spent_today ? ` · ${money(S.spent_today)} today` : ""}`);
+  fill("rows", S.agents.map((a) => `<div class="row all sub">
+      <span class="c-name entry clip">${esc(a.name)}${a.role === "lead" ? ' <span class="meta muted">Lead</span>' : ""}</span>
+      <span class="c-doing meta${a.run ? "" : " muted"}">${doing(a)}</span>
+      <span class="c-runs meta muted right">${a.runs}</span>
+      <span class="c-spend meta muted right">${money(a.usd)}</span>
+      <span class="c-last-run">${a.last_summary ? esc(a.last_summary) : '<span class="faint">No run has ended with a summary yet.</span>'}</span>
+    </div>`).join(""));
+  fill("goal", S.goal ? prose(S.goal) : '<p class="muted">No goal yet. The first <code>dazzle up</code> records GOAL.md as the goal.</p>');
+  fill("rules", S.rules.length ? S.rules.map((rule, i) => `<div class="row all sub"><span class="c-when meta muted">${pad(i + 1)}</span><span class="c-what">${esc(rule)}</span></div>`).join("") : '<p class="empty all">None. Add [[rule]] entries to dazzle.toml, then run <code>dazzle apply</code>.</p>');
+}
+
+// ---- log ----
+function logFrame() {
+  return `<div class="grid">
+    <div class="head all sub"><h1 class="heading">Log</h1><div class="aside meta muted">Newest first</div></div>
+    <div class="colhead meta all sub"><span class="c-when">When</span><span class="c-what">What happened</span></div>
+    <div class="all sub" id="rows"></div>
+  </div>`;
+}
+function logFill() {
+  const rows = [...S.log].reverse();
+  fill("rows", rows.length ? rows.map((m) => `<div class="row all sub"><span class="c-when meta muted">${when(m.created_at)}</span><span class="c-what" style="overflow-wrap:anywhere">${inline(m.body).replace(/\n/g, "<br>")}</span></div>`).join("") : '<p class="empty all">Nothing has happened yet.</p>', "start");
+}
+
+// ---- thread ----
+function threadFrame() {
+  return `<article class="grid">
+    <div class="margin"><a class="back meta link" href="#/">Index</a><div class="num display" id="num"></div><dl class="facts meta" id="facts"></dl><div class="acts meta opts" id="acts"></div></div>
+    <div class="convo">
+      <h1 class="heading" id="title"></h1>
+      <div id="msgs"></div>
+      <form class="compose" id="reply">
+        <label class="meta" for="reply-body">Reply as ${esc(S.human)}</label>
+        <textarea id="reply-body" name="body" placeholder="Write a reply. It wakes the lead and whoever started the thread."></textarea>
+        <div class="send" id="reply-send"></div>
+      </form>
+    </div>
+  </article>`;
+}
+function threadFill(r) {
+  const msgs = threads.get(r.id), root = msgs[0];
+  document.getElementById("reply").hidden = !root;
+  if (!root) return fill("title", "No such thread");
+  const fromIndex = S.threads.find((t) => t.id === root.id);
+  const t = fromIndex ? { ...root, state: fromIndex.state, claimed_by: fromIndex.claimed_by } : root;
+  const [head, lede] = opening(root.body), people = [...new Set(msgs.map((m) => m.author))];
+  fill("num", String(root.id));
+  fill("title", esc(head));
+  const fact = (k, v) => `<div><dt class="muted">${k}</dt><dd>${v}</dd></div>`;
+  fill("facts", fact("Channel", esc(root.channel)) + fact("State", t.state === "claimed" ? "Claimed" : t.state || "Notice") + (t.claimed_by ? fact("Held by", esc(t.claimed_by)) : "") + fact("Started", when(root.created_at, true)) + fact("Messages", msgs.length) + fact("Voices", people.length));
+  const act = (name, label) => `<button class="link" data-act="${name}">${label}</button>`;
+  fill("acts", t.state === "archived" ? act("unarchive", "Unarchive") : t.state ? act("archive", "Archive") : "");
+  fill("msgs", msgs.map((m, i) => {
+      const rest = i === 0 ? lede : m.body;
+      return `<div class="msg${m.kind === "system" ? " system" : ""}${m.id === r.m ? " here" : ""}" id="m${m.id}"><div class="by"><span class="entry">${esc(m.author)}</span><span class="meta muted">${when(m.created_at, true)} · ${m.id}</span></div>${rest ? `<div class="body">${m.kind === "system" ? esc(rest).replace(/\n/g, "<br>") : prose(rest)}</div>` : ""}</div>`;
+    }).join(""), "end");
+  const canWrite = t.state && t.state !== "archived";
+  document.getElementById("reply").hidden = !canWrite;
+  fill("reply-send", `<button class="link" type="submit">Send</button>${t.state === "resolved" ? '<button class="opt" type="button" data-act="reopen">Send and reopen</button>' : '<button class="opt" type="button" data-act="resolve">Send and resolve</button>'}<span class="meta err" id="reply-err"></span>`);
+  if (r.m && frame.jump !== r.m && document.getElementById(`m${r.m}`)) (frame.jump = r.m), document.getElementById(`m${r.m}`).scrollIntoView({ block: "center" });
+}
+async function fetchThread(id) {
+  try {
+    const res = await fetch(`/api/thread/${id}`);
+    const msgs = res.ok ? await res.json() : [];
+    msgs.rev = S.rev;
+    threads.set(id, msgs);
+    if (route().id === id) draw();
+  } catch {}
+}
+
+// ---- drawing, polling, writing ----
+const VIEWS = { index: [indexFrame, indexFill], inbox: [inboxFrame, inboxFill], team: [teamFrame, teamFill], log: [logFrame, logFill], thread: [threadFrame, threadFill] };
+function draw() {
+  const r = route();
+  if (r.view === "thread" || r.view === "message") {
+    // A thread is drawn once its messages are here, so it appears whole instead of filling in.
+    const msgs = threads.get(r.id);
+    if (!msgs) return fetchThread(r.id), frame || chrome(r);
+    // Any message's ID opens its thread.
+    const root = msgs[0] && msgs[0].thread_id;
+    if (root && (r.view === "message" || root !== r.id)) return threads.set(root, msgs), location.replace(`#/t/${root}?m=${r.id}`);
+    r.view = "thread";
+  }
+  const [makeFrame, fillFrame] = VIEWS[r.view];
+  if (!frame || frame.hash !== location.hash) {
+    frame = { hash: location.hash };
+    main.innerHTML = makeFrame(r);
+    window.scrollTo(0, scrolls.get(location.hash) || 0);
+    if (r.view === "thread" && threads.get(r.id).rev !== S.rev) fetchThread(r.id); // shown from memory; check for news
+  }
+  fillFrame(r);
+  chrome(r);
+}
+async function poll() {
+  if (document.hidden) return;
+  try {
+    const res = await fetch(`/api/state?rev=${encodeURIComponent(S.rev)}`);
+    if (res.status === 200) {
+      S = await res.json();
+      const r = route();
+      if (r.view === "thread") fetchThread(r.id);
+    }
+    offline = false;
+  } catch {
+    offline = true;
+  }
+  draw();
+}
+async function send(path, payload, errId) {
+  const err = errId && document.getElementById(errId);
+  try {
+    const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+    const j = await res.json();
+    if (!res.ok) return err && (err.textContent = j.error), null;
+    S = j.state;
+    if (j.thread && j.thread[0]) (j.thread.rev = S.rev), threads.set(j.thread[0].thread_id, j.thread);
+    if (err) err.textContent = "";
+    draw();
+    return j;
+  } catch {
+    return err && (err.textContent = "Could not reach dazzle serve."), null;
+  }
+}
+
+addEventListener("hashchange", draw);
+addEventListener("scroll", () => frame && scrolls.set(frame.hash, scrollY), { passive: true });
+document.addEventListener("visibilitychange", poll);
+setInterval(poll, 2000);
+
+document.addEventListener("click", async (e) => {
+  const theme = e.target.closest("[data-theme-set]");
+  if (theme) {
+    document.documentElement.dataset.theme = theme.dataset.themeSet;
+    try { localStorage.setItem("dazzle-theme", theme.dataset.themeSet); } catch {}
+    return draw();
+  }
+  const b = e.target.closest("[data-act]");
+  if (!b) return;
+  const act = b.dataset.act, r = route();
+  if (act === "new") {
+    const form = document.getElementById("new");
+    form.hidden = !form.hidden;
+    if (!form.hidden) document.getElementById("new-body").focus();
+    return;
+  }
+  const box = document.getElementById("reply-body"), body = box ? box.value : "";
+  if (act === "resolve" && !body.trim()) return (document.getElementById("reply-err").textContent = "Write a closing note first: what was done, and how to check it."), box.focus();
+  const j = await send(`/api/${act}`, { id: r.id, body }, "reply-err");
+  if (j && box && (act === "resolve" || act === "reopen")) box.value = "";
+});
+document.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const form = e.target, body = form.elements.body.value;
+  if (!body.trim()) return form.elements.body.focus();
+  if (form.id === "reply") {
+    if (await send("/api/reply", { id: route().id, body }, "reply-err")) form.elements.body.value = "";
+  } else {
+    const j = await send("/api/post", { channel: form.elements.channel.value.trim().replace(/^#/, ""), body }, "new-err");
+    if (j) location.hash = `#/t/${j.id}`;
+  }
+});
+// Cmd or Ctrl with Enter sends.
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && e.target.form) e.target.form.requestSubmit();
+});
+
+draw();
+</script>
+</body>
+</html>

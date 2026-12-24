@@ -1,0 +1,117 @@
+// `dazzle serve`: a small web app for watching the board and talking to the team as the human.
+// One HTML file, two fonts, a handful of JSON routes. Everything it shows comes through the same
+// board functions the CLI uses.
+import type { Database } from "bun:sqlite";
+import { existsSync } from "node:fs";
+import { roster } from "./agents";
+import * as board from "./board";
+import { getMeta, openDb } from "./db";
+import { Fail, fail, paths } from "./dir";
+import aspekta from "./fonts/AspektaVF.woff2" with { type: "file" };
+import geistMono from "./fonts/GeistMono.woff2" with { type: "file" };
+import { appliedFormula } from "./formula";
+import { supervisorPid } from "./supervisor";
+import page from "./ui.html" with { type: "text" };
+import { spentToday } from "./wakes";
+
+const ui = page as unknown as string; // Bun's types call every .html import a bundle; imported as text it is a string
+export const LOCAL = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+const FONTS: Record<string, string> = { "/fonts/aspekta.woff2": aspekta, "/fonts/geist-mono.woff2": geistMono };
+
+const one = (db: Database, sql: string) => Object.values(db.query(sql).get() as Record<string, unknown>).join(".");
+
+/** A short string that changes whenever anything the page shows could have changed. */
+function revision(db: Database, dir: string): string {
+  return [
+    one(db, "SELECT coalesce(max(id), 0) FROM messages"),
+    one(db, "SELECT coalesce(max(id), 0), coalesce(group_concat(CASE status WHEN 'running' THEN id END), '') FROM runs"),
+    one(db, "SELECT coalesce(max(id), 0), count(CASE status WHEN 'pending' THEN 1 END) FROM wakes"),
+    getMeta(db, "goal_at"),
+    getMeta(db, "formula_at"),
+    existsSync(paths(dir).paused) ? "p" : "",
+    supervisorPid(dir) ?? "",
+  ].join("|");
+}
+
+function state(db: Database, dir: string, rev = revision(db, dir)) {
+  const f = appliedFormula(db);
+  const human: board.Who = { name: f.human, human: true };
+  return {
+    rev,
+    dazzle: f.name,
+    human: f.human,
+    supervisor: supervisorPid(dir),
+    paused: existsSync(paths(dir).paused),
+    max_agents: f.max_agents,
+    spent_today: spentToday(db),
+    usd_per_day: f.usd_per_day ?? null,
+    goal: getMeta(db, "goal"),
+    rules: f.rules,
+    agents: roster(db),
+    threads: board.read(db, human, { state: "any", all: true, limit: 500 }).msgs,
+    inbox: board.inbox(db, false, 200),
+    log: board.read(db, human, { channel: "log", limit: 200 }).msgs,
+  };
+}
+
+const thread = (db: Database, id: number) => board.read(db, { name: "", human: true }, { thread: id, limit: 5000 }).msgs;
+
+export function serve(dir: string, o: { port: number; host: string }) {
+  const db = openDb(paths(dir).db);
+  const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+
+  return Bun.serve({
+    hostname: o.host,
+    port: o.port,
+    async fetch(req) {
+      const url = new URL(req.url);
+      // Bound to this machine only, a request must also be addressed to this machine: that stops
+      // another site from reaching the page through a hostname that resolves here.
+      if (LOCAL.has(o.host) && !LOCAL.has(url.hostname)) return new Response("not found", { status: 404 });
+      try {
+        if (req.method === "GET") {
+          if (url.pathname === "/") {
+            // The first paint already has the board in it, so nothing loads in or shifts.
+            const boot = JSON.stringify(state(db, dir)).replace(/</g, "\\u003c");
+            return new Response(ui.replace("/*STATE*/null", () => boot), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+          }
+          const font = FONTS[url.pathname];
+          if (font) return new Response(Bun.file(font), { headers: { "content-type": "font/woff2", "cache-control": "public, max-age=31536000, immutable" } });
+          if (url.pathname === "/api/state") {
+            const rev = revision(db, dir);
+            return rev === url.searchParams.get("rev") ? new Response(null, { status: 204 }) : json(state(db, dir, rev));
+          }
+          const m = url.pathname.match(/^\/api\/thread\/(\d+)$/);
+          if (m) return json(thread(db, Number(m[1])));
+          return new Response("not found", { status: 404 });
+        }
+        if (req.method !== "POST") return new Response("method not allowed", { status: 405 });
+
+        // Writes act as the human. Requiring JSON from our own origin keeps other sites' forms out.
+        const origin = req.headers.get("origin");
+        if (!req.headers.get("content-type")?.startsWith("application/json") || (origin && new URL(origin).host !== url.host)) return json({ error: "writes must come from this page" }, 403);
+        const b = (await req.json()) as { channel?: string; body?: string; id?: number; note?: string; ids?: number[] };
+        const human: board.Who = { name: appliedFormula(db).human, human: true };
+        const id = () => (Number.isInteger(b.id) ? (b.id as number) : fail("missing the message ID"));
+        const act: Record<string, () => unknown> = {
+          "/api/post": () => board.post(db, human, { channel: b.channel || "general", body: b.body ?? "" }),
+          "/api/reply": () => board.post(db, human, { replyTo: id(), body: b.body ?? "" }),
+          "/api/resolve": () => board.resolve(db, human, id(), b.body ?? ""),
+          "/api/reopen": () => board.reopen(db, human, id(), b.body),
+          "/api/archive": () => board.archive(db, human, id()),
+          "/api/unarchive": () => board.archive(db, human, id(), true),
+          "/api/seen": () => board.markSeen(db, human, (b.ids ?? []).filter(Number.isInteger).map((n) => board.getMsg(db, n)), true),
+        };
+        const run = act[url.pathname];
+        if (!run) return new Response("not found", { status: 404 });
+        const result = run() as board.Msg | undefined;
+        // Answer with the new state, and the thread just touched, so the page updates at once.
+        return json({ state: state(db, dir), id: result?.id, thread: result ? thread(db, result.id) : undefined });
+      } catch (e) {
+        if (e instanceof Fail) return json({ error: e.message }, 400);
+        console.error(e);
+        return json({ error: (e as Error).message }, 500);
+      }
+    },
+  });
+}
