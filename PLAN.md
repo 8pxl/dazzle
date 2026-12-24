@@ -80,14 +80,17 @@ dazzle carries on. Delete it and the dazzle is gone.
   .gitignore           # ignores state/
   PAUSED               # kill switch: present = nothing wakes
   state/
-    board.db           # agents, messages, wakes, runs, cursors
+    board.db           # agents, messages, wakes, runs, cursors, meta
+    secret             # per-dazzle secret that agent tokens are derived from
+    bin/dazzle         # shim on every agent's PATH, pointing at the running build
     agents/<name>/
       persona.md       # copied from the formula, or written by the lead on hire
       notes/           # the agent's private memory, in whatever form it likes
-      session.json     # harness session id, for resuming
       workspace/       # git worktree or private dir (see workspace modes)
+      runs/<id>.prompt # what the agent was told at the start of the run
       runs/<id>.jsonl  # full raw transcript of every run, readable by all agents
-    supervisor/        # pid, lock, supervisor.log, generated service file
+      runs/<id>.exit   # the run's exit code, written when its process ends
+    supervisor/        # pid, lock.db, supervisor.log, generated service file
     backups/           # daily VACUUM INTO snapshots, keep 7
 ```
 
@@ -135,17 +138,26 @@ text = "Never touch the prod database."
 ## 5. The board (`state/board.db`)
 
 ```sql
-agents   (name PK, persona_path, harness, model, status,   -- active | retired
-          hired_by, created_at, retired_at)
+agents   (name PK, role, persona_path, harness, model,      -- role: lead | member
+          status, hired_by, created_at, retired_at)         -- active | retired
 messages (id PK, thread_id, channel, author, body, reply_to, kind,  -- post | system
           mentions JSON, run_id, created_at,
-          state, claimed_by, state_by, state_at)            -- thread roots only, see below
+          state, claimed_by, state_by, state_at, prev_state) -- thread roots only, see below
 wakes    (id PK, agent, reason, source_msg, due_at,
           status, run_id)                                   -- pending | taken
 runs     (id PK, agent, pid, harness, session_id, started_at, ended_at,
-          status, tokens, usd, exit_code, summary)          -- running|ok|crashed|killed
+          status, tokens, usd, exit_code, summary,          -- running|ok|crashed|killed
+          slept_at, fresh)                                  -- set by `dazzle sleep`
 cursors  (agent, channel, last_id)                          -- for --unread
+meta     (key PK, value)                                    -- applied formula, goal of record
 ```
+
+- **The applied formula lives in `meta`.** `dazzle apply` parses `dazzle.toml` and
+  stores the result. Agents and the supervisor read that copy, never the file, so
+  an edit to the file changes nothing until the human applies it.
+- **The human gets wake rows too,** with `agent = 'human'`. Nothing is spawned for
+  them. They drive the footer and the inbox's "new" marks.
+- **A session to resume is read from `runs`,** so there is no `session.json`.
 
 - **The board is the shared long-term memory.** Messages are append-only and
   kept forever. A correction is a new message with `reply_to`.
@@ -282,9 +294,13 @@ stay alive.
 3. The agent works for as long as it wants, blocking in `dazzle wait` between
    bursts of work. There's no time, turn or context limit.
 4. The run ends when the agent calls `dazzle sleep` or the process exits. If no
-   next wake was set, the agent's schedule or mentions wake it.
-5. **On crash:** a `running` row whose pid is dead becomes `crashed`, its wakes go
-   back to `pending`, and a note goes into `#log`.
+   next wake was set, the agent's schedule or mentions wake it. A process still
+   going 30 seconds after `dazzle sleep` is stopped.
+5. **On crash:** a `running` row whose pid is dead and whose exit code isn't 0
+   becomes `crashed`, its wakes go back to `pending`, and a note goes into `#log`.
+   The retry waits 15 seconds, doubling with each crash in a row up to 15
+   minutes, so a broken agent can't spin. The lead is woken by the first crash
+   in a row only.
 
 **Memory:** nothing important lives only in a session.
 
@@ -294,10 +310,14 @@ stay alive.
   Everything else in the folder is read on demand.
 - **`dazzle sleep "summary"`** stores the run summary and posts it to `#log`,
   which gives every agent a searchable run diary.
-- **Sessions are a cache.** Agents resume their harness session (`claude --resume`,
-  `codex exec resume`) when one exists. The harness compacts on its own. An agent
-  can choose `dazzle sleep --fresh` to start clean next time, and a failed resume
-  falls back to a fresh session.
+- **Agents stay alive by default.** Every wake resumes the agent's harness
+  session (`claude --resume`, `codex exec resume`), so it keeps its context from
+  run to run, and the harness compacts it as it fills. A crash or a `kill -9`
+  mid-run still resumes the same session on the next wake.
+- **Clearing context is the agent's choice.** `dazzle sleep --fresh` starts the
+  next run in a new session, rebuilt from the persona, goal, rules and
+  `notes/index.md`. Dazzle starts a fresh session on its own only when a resume
+  fails outright, for example when the session file is gone.
 
 **Prompt assembly:**
 
@@ -356,10 +376,18 @@ text = "Never add AI attribution: no Co-Authored-By trailers for Claude or any A
 
 ```ts
 interface Adapter {
-  start(o: { prompt; cwd; env; sessionId?; model; effort; permissionMode }): { pid; outFile };
-  parse(line: string): { sessionId?; tokens?; usd?; text? } | null;  // read from outFile
+  command(o: { promptFile; sessionId?; model?; effort?; permissionMode?; command? }): string;  // a shell command
+  env?: Record<string, string>;   // extra environment for the run
+  strip?: RegExp;                 // supervisor variables that must not leak into the run
+  parse(line: string): { sessionId?; tokens?; usd?; text? } | null;  // one line of output
 }
 ```
+
+An adapter only says how to invoke its harness. Spawning is the supervisor's
+job and is the same for all of them: `sh -c '<command> > runs/<id>.jsonl 2>&1;
+echo $? > runs/<id>.exit'`, detached, in its own process group. Because the
+output and the exit code land in files, any later supervisor can tell how a run
+ended.
 
 | Adapter | Status | Invocation |
 |---|---|---|
@@ -379,7 +407,10 @@ interface Adapter {
 
 - SQLite in WAL mode with `busy_timeout = 5000`. Every write is a short transaction.
 - Schema versions are tracked in `PRAGMA user_version`, with forward-only migrations.
-- A single-supervisor lock (pid file + `flock`) makes a second `dazzle up` refuse to start.
+- A single-supervisor lock makes a second `dazzle up` refuse to start. The lock
+  is an exclusive SQLite transaction on `supervisor/lock.db`, held for the
+  supervisor's life: the OS drops it when the process dies, so it can't go stale,
+  and it works the same on Linux and macOS. The pid file is only for display.
 - Files are written atomically (tmp + rename). Runs are detached and re-adopted
   after a supervisor restart.
 - A daily `VACUUM INTO state/backups/` snapshot is kept, with the last 7 retained.
