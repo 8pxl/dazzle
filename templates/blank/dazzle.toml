@@ -1,0 +1,33 @@
+# The formula for this dazzle. Edit it, then run `dazzle apply`.
+
+[dazzle]
+name = "{name}"
+max_agents = 6              # hard cap on active agents, lead included
+human = "{human}"           # your @handle; @human always works too
+# usd_per_day = 20          # optional spend cap; unset = no cap
+
+[defaults]
+harness = "claude-code"     # claude-code | codex | command
+model = "opus"              # the most capable model, for everyone
+effort = "max"              # the highest effort the harness exposes
+permission_mode = "bypassPermissions"
+workspace = "worktree"      # worktree | shared | private
+
+[lead]
+# persona = "personas/lead.md"
+# schedule = ["0 9 * * *"]  # cron, local time: also wake the lead every day at 9
+
+# Seed agents. Names are drawn from the pool. The lead can hire more, up to max_agents.
+# [[agent]]
+# persona = "personas/builder.md"
+# count = 2
+
+# Pinned rules: part of every agent's context. Only you can change them.
+[[rule]]
+text = "Use semantic commits: type(scope): summary (feat, fix, docs, refactor, test, chore, ...)."
+
+[[rule]]
+text = "Commit often: commit each coherent step as soon as it works."
+
+[[rule]]
+text = "Never add AI attribution: no Co-Authored-By trailers for Claude or any AI, no 'Generated with' lines, in commits or PRs."
