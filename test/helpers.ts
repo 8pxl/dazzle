@@ -1,12 +1,14 @@
 // Shared test setup: throwaway dazzles in a temp directory, and the CLI run as the human or an agent.
 import type { Database } from "bun:sqlite";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hire, token } from "../src/agents";
+import { post } from "../src/board";
 import { openDb } from "../src/db";
 import { paths } from "../src/dir";
 import { apply, init } from "../src/setup";
+import type { Run } from "../src/transcript";
 
 export const CLI = join(import.meta.dir, "..", "src", "cli.ts");
 const made: string[] = [];
@@ -67,6 +69,45 @@ export function script(d: Dazzle, name: string, body: string): string {
 }
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// ---- fake agents: shell scripts run through the `command` harness ----
+
+/** Replies "got it" to the first waiting message that isn't itself a reply, then sleeps. */
+export const ECHO = `id=$(grep '^#[0-9]' "$1" | grep -v ' · re #' | head -1 | sed 's/^#\\([0-9]*\\).*/\\1/')
+if [ -z "$id" ]; then dazzle sleep "nothing to do" >/dev/null; exit 0; fi
+dazzle reply "$id" "got it" >/dev/null
+dazzle sleep "replied to $id" >/dev/null`;
+
+/** A dazzle whose every agent is the given shell script. `$1` is the prompt file. */
+export async function fake(body: string, o: { agents?: string[]; extra?: string; args?: string } = {}): Promise<Dazzle> {
+  const d = await mk();
+  const sh = script(d, "agent.sh", body);
+  const toml = `[dazzle]\nname = "t"\nhuman = "kei"\n${o.extra ?? ""}\n[defaults]\nharness = "command"\ncommand = "sh ${sh} {prompt_file} ${o.args ?? ""}"\nworkspace = "shared"\n[[rule]]\ntext = "Never touch the prod database."\n`;
+  writeFileSync(paths(d.dir).formula, toml);
+  apply(d.db, d.dir);
+  for (const name of o.agents ?? ["pike", "zebroid"]) hire(d.db, d.dir, "quagga", { persona: `You are ${name}.`, name });
+  return d;
+}
+
+const sups: ReturnType<typeof Bun.spawn>[] = [];
+
+/** Start a real supervisor process for a dazzle, ticking fast. */
+export function up(d: Dazzle, env: Record<string, string> = {}) {
+  const s = Bun.spawn(["bun", CLI, "up"], { cwd: d.root, env: { ...process.env, DAZZLE_DIR: d.dir, DAZZLE_TICK_MS: "60", ...env }, stdout: "ignore", stderr: "ignore" });
+  sups.push(s);
+  return s;
+}
+
+export async function stopSupervisors(): Promise<void> {
+  for (const s of sups.splice(0)) s.kill("SIGKILL");
+  await sleep(50);
+}
+
+export const runs = (d: Dazzle, agent: string) => d.db.query("SELECT * FROM runs WHERE agent = ? ORDER BY id").all(agent) as Run[];
+export const done = (d: Dazzle, agent: string, n = 1): Promise<Run[]> =>
+  until(() => (runs(d, agent).filter((r) => r.status !== "running").length >= n ? runs(d, agent) : null), `${agent} to finish ${n} run(s)`);
+export const says = (name: string, body: string, d: Dazzle, replyTo?: number) => post(d.db, { name, human: false }, { body, replyTo });
+export const promptOf = (d: Dazzle, r: Run) => readFileSync(paths(d.dir).run(r.agent, r.id, "prompt"), "utf8");
 
 /** Poll until `fn` returns something truthy. */
 export async function until<T>(fn: () => T | Promise<T>, what: string, ms = 15_000): Promise<NonNullable<T>> {

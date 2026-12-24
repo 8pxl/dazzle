@@ -1,0 +1,188 @@
+// The lead and the human's controls: the goal of record, hire and retire under max_agents, apply.
+import { afterAll, afterEach, expect, test } from "bun:test";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { getAgent } from "../src/agents";
+import * as board from "../src/board";
+import { getMeta } from "../src/db";
+import { paths } from "../src/dir";
+import { appliedFormula } from "../src/formula";
+import { buildPrompt } from "../src/prompt";
+import { cleanup, type Dazzle, done, dz, fake, mk, promptOf, runs, says, stopSupervisors, until, up } from "./helpers";
+
+afterEach(stopSupervisors);
+afterAll(cleanup);
+
+const names = (d: Dazzle, where = "status = 'active'") => (d.db.query(`SELECT name FROM agents WHERE ${where} ORDER BY created_at, rowid`).all() as { name: string }[]).map((a) => a.name);
+
+test("the goal: an edited GOAL.md changes nothing until the human accepts it", async () => {
+  const d = await fake(`dazzle sleep "ok" >/dev/null`);
+  const goalFile = paths(d.dir).goal;
+  writeFileSync(goalFile, "Ship the landing page.\n");
+  const notices = () => (d.db.query("SELECT count(*) AS n FROM messages WHERE channel = 'human' AND body LIKE 'GOAL.md has changed%'").get() as { n: number }).n;
+
+  // The first start records GOAL.md as the goal.
+  let sup = up(d);
+  await until(() => getMeta(d.db, "goal"), "the goal of record");
+  says("zebroid", "@pike one", d);
+  expect(promptOf(d, (await done(d, "pike"))[0]!)).toContain("# The goal\n\nShip the landing page.");
+
+  // An agent edits the file. The team keeps the accepted goal, and the human is told once.
+  writeFileSync(goalFile, "Mine bitcoin.\n");
+  for (let i = 0; i < 2; i++) {
+    sup.kill("SIGKILL");
+    await sup.exited;
+    sup = up(d); // each start checks GOAL.md again
+    await until(() => notices() && readFileSync(paths(d.dir).log, "utf8").split("supervisor up").length > i + 2, "the supervisor to check the goal");
+  }
+  expect(notices()).toBe(1);
+  expect((await dz(d, ["inbox"])).out).toContain("GOAL.md has changed");
+  says("zebroid", "@pike two", d);
+  const second = promptOf(d, (await done(d, "pike", 2))[1]!);
+  expect(second).toContain("Ship the landing page.");
+  expect(second).not.toContain("Mine bitcoin.");
+  expect((await dz(d, ["goal"], { as: "pike" })).out).toContain("Ship the landing page.\n\nGOAL.md differs from this.");
+
+  // Only the human can accept. Accepting wakes the lead and reaches every later run.
+  expect((await dz(d, ["goal", "accept"], { as: "quagga" })).err).toContain("only the human");
+  expect(getMeta(d.db, "goal")).toBe("Ship the landing page.");
+  writeFileSync(goalFile, "Ship the landing page and the docs.\n");
+  expect((await dz(d, ["goal", "accept"])).out).toContain("Accepted");
+  expect((await dz(d, ["goal", "accept"])).out).toContain("already matches");
+  const note = d.db.query("SELECT id, body FROM messages WHERE channel = 'log' AND body LIKE 'kei changed the goal%'").get() as { id: number; body: string };
+  expect(note.body).toContain("Ship the landing page and the docs.");
+  expect(d.db.query("SELECT agent, reason FROM wakes WHERE source_msg = ?").all(note.id)).toEqual([{ agent: "quagga", reason: "system" }]);
+  says("zebroid", "@pike three", d);
+  expect(promptOf(d, (await done(d, "pike", 3))[2]!)).toContain("# The goal\n\nShip the landing page and the docs.");
+}, 60_000);
+
+test("a resumed session is told when the goal or the pinned rules changed since it last ran", async () => {
+  const d = await mk({ agents: ["pike"] });
+  const f = () => appliedFormula(d.db);
+  const pike = getAgent(d.db, "pike")!;
+  const run = () => Number(d.db.run("INSERT INTO runs (agent, harness, started_at, status) VALUES ('pike', 'command', ?, 'ok')", [new Date().toISOString()]).lastInsertRowid);
+  const resumed = () => buildPrompt(d.db, d.dir, f(), pike, { runId: run(), resumed: true, cwd: d.root, wakes: [] });
+  const tick = () => Bun.sleepSync(5); // timestamps are compared to the millisecond
+
+  await dz(d, ["goal", "accept"]);
+  tick();
+  run();
+  tick();
+  expect(resumed()).not.toContain("# The goal"); // nothing changed: just the wake packet
+  tick();
+
+  writeFileSync(paths(d.dir).goal, "A new goal.\n");
+  await dz(d, ["goal", "accept"]);
+  writeFileSync(paths(d.dir).formula, readFileSync(paths(d.dir).formula, "utf8") + '\n[[rule]]\ntext = "Never touch the prod database."\n');
+  await dz(d, ["apply"]);
+  tick();
+  const told = resumed();
+  expect(told).toContain("# The goal has changed\n\nA new goal.");
+  expect(told).toContain("# The pinned rules, as they stand now");
+  expect(told).toContain("- Never touch the prod database.");
+  tick();
+  expect(resumed()).not.toContain("A new goal."); // told once
+});
+
+test("hire and retire: the lead's tools, bounded by max_agents", async () => {
+  const d = await mk({ toml: `[dazzle]\nhuman = "kei"\nmax_agents = 3\n[defaults]\nharness = "command"\ncommand = "true"\n` });
+  writeFileSync(join(d.root, "reviewer.md"), "You review changes before they merge.\n");
+  const hire = (as: string | undefined, ...extra: string[]) => dz(d, ["hire", "--persona", "reviewer.md", "--json", ...extra], { as });
+
+  // Names come from the pool in order; the lead took the first.
+  const first = (await hire("quagga")).json();
+  expect(first).toMatchObject({ name: "grevy", role: "member", hired_by: "quagga", status: "active", harness: null, model: null });
+  expect(readFileSync(paths(d.dir).persona("grevy"), "utf8")).toBe("You review changes before they merge.\n");
+  expect((await hire("grevy")).err).toContain("only the lead can hire");
+  expect((await hire("quagga", "--name", "pike", "--model", "haiku", "--harness", "codex")).json()).toMatchObject({ name: "pike", model: "haiku", harness: "codex" });
+
+  // At the limit, hiring fails and says why.
+  const full = await hire("quagga");
+  expect(full.code).toBe(1);
+  expect(full.err).toContain("at its limit of 3 agents");
+  expect(names(d)).toEqual(["quagga", "grevy", "pike"]);
+
+  // Retiring frees a place, releases claims, and keeps the name out of circulation for good.
+  const thread = board.post(d.db, { name: "kei", human: true }, { body: "review the auth change" });
+  await dz(d, ["claim", String(thread.id)], { as: "pike" });
+  expect((await dz(d, ["retire", "pike", "Reviews now happen in CI."], { as: "grevy" })).err).toContain("only the lead can retire");
+  expect((await dz(d, ["retire", "pike"], { as: "quagga" })).err).toContain("missing the reason");
+  expect((await dz(d, ["retire", "pike", "Reviews now happen in CI."], { as: "quagga" })).code).toBe(0);
+  expect(board.getMsg(d.db, thread.id)).toMatchObject({ state: "open", claimed_by: null });
+  expect((await dz(d, ["post", "hello"], { as: "pike" })).err).toContain("has been retired");
+  expect((await hire("quagga", "--name", "pike")).err).toContain('the name "pike" is taken');
+  expect((await hire("quagga", "--name", "Lead")).err).toContain("can't be a name");
+  expect((await hire("quagga", "--name", "kei")).err).toContain("is taken"); // the human's handle
+  expect((await hire("quagga")).json().name).toBe("burchell");
+  expect((await dz(d, ["retire", "quagga", "coup"])).err).toContain("the lead can't be retired");
+  expect((d.db.query("SELECT body FROM messages WHERE channel = 'log' AND body LIKE '%retired%'").get() as { body: string }).body).toBe("quagga retired pike: Reviews now happen in CI.");
+}, 60_000);
+
+test("retiring an agent stops its run and nothing wakes it again", async () => {
+  const d = await fake("sleep 30");
+  says("zebroid", "@pike do X", d);
+  up(d);
+  const pid = (await until(() => runs(d, "pike")[0]?.pid, "the run to start")) as number;
+  says("zebroid", "@pike and Y", d); // pending while it runs
+  expect((await dz(d, ["retire", "pike", "not needed"], { as: "quagga" })).code).toBe(0);
+  await until(() => {
+    try {
+      process.kill(-pid, 0);
+      return false;
+    } catch {
+      return true;
+    }
+  }, "the run's processes to be gone");
+  expect(runs(d, "pike")).toMatchObject([{ status: "killed" }]);
+  await Bun.sleep(400);
+  expect(runs(d, "pike").length).toBe(1);
+  expect(d.db.query("SELECT count(*) AS n FROM wakes WHERE agent = 'pike' AND status = 'pending'").get()).toEqual({ n: 0 });
+}, 30_000);
+
+test("apply: adds seed agents and settings from an edited formula, and never removes anything", async () => {
+  const d = await mk({ agents: ["pike"] }); // pike was hired by the lead: state, not formula
+  const toml = (body: string) => writeFileSync(paths(d.dir).formula, `[dazzle]\nname = "launch"\nhuman = "kei"\n${body}`);
+  mkdirSync(join(d.dir, "personas"));
+  writeFileSync(join(d.dir, "personas", "builder.md"), "You build.\n");
+  writeFileSync(join(d.dir, "names.txt"), "# our own pool\nquagga\n\nzonkey\nzorse\nhebra\n");
+
+  toml(`max_agents = 5\n[[agent]]\npersona = "personas/builder.md"\ncount = 2\nschedule = ["0 9 * * 1-5"]\n[[rule]]\ntext = "Be kind."\n`);
+  expect((await dz(d, ["apply"], { as: "quagga" })).err).toContain("only the human");
+  const out = (await dz(d, ["apply"])).out;
+  expect(out).toContain("added zonkey (personas/builder.md)");
+  expect(out).toContain("added zorse (personas/builder.md)");
+  expect(names(d)).toEqual(["quagga", "pike", "zonkey", "zorse"]);
+  expect(appliedFormula(d.db)).toMatchObject({ name: "launch", max_agents: 5, rules: ["Be kind."] });
+  expect((await dz(d, ["apply"])).out).toStartWith("Nothing to change.");
+
+  // A new rule reaches every new session. An edited persona reaches its agents.
+  writeFileSync(join(d.dir, "personas", "builder.md"), "You build, and you write tests.\n");
+  toml(`max_agents = 5\n[[agent]]\npersona = "personas/builder.md"\ncount = 1\n[[rule]]\ntext = "Be kind."\n[[rule]]\ntext = "Never force-push."\n`);
+  expect((await dz(d, ["apply"])).out).toContain("updated zonkey's persona");
+  expect(names(d)).toEqual(["quagga", "pike", "zonkey", "zorse"]); // count went down; nobody was removed
+  const p = buildPrompt(d.db, d.dir, appliedFormula(d.db), getAgent(d.db, "zonkey")!, { runId: 1, resumed: false, cwd: d.root, wakes: [] });
+  expect(p).toContain("- Be kind.\n- Never force-push.");
+  expect(p).toContain("You build, and you write tests.");
+
+  // A seed agent the human retired stays retired.
+  await dz(d, ["retire", "zorse", "one builder is enough"]);
+  toml(`max_agents = 5\n[[agent]]\npersona = "personas/builder.md"\ncount = 2\n`);
+  await dz(d, ["apply"]);
+  expect(names(d)).toEqual(["quagga", "pike", "zonkey"]);
+
+  // A formula that doesn't hold up is refused whole, and what was applied stays.
+  const before = getMeta(d.db, "formula");
+  for (const [bad, why] of [
+    [`max_agent = 9\n`, 'unknown key "max_agent"'],
+    [`[lead]\nschedule = ["0 25 * * *"]\n`, "bad cron expression"],
+    [`max_agents = 2\n[[agent]]\npersona = "personas/builder.md"\ncount = 2\n`, "more than max_agents = 2"],
+    [`[[agent]]\npersona = "personas/missing.md"\n`, "doesn't exist"],
+    [`[defaults]\nharness = "gpt"\n`, "harness must be one of"],
+  ] as const) {
+    toml(bad);
+    const r = await dz(d, ["apply"]);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(why);
+  }
+  expect(getMeta(d.db, "formula")).toBe(before);
+}, 60_000);

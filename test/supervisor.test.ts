@@ -1,52 +1,17 @@
 // The supervisor, driven end to end with fake agents: small shell scripts run through the
 // `command` harness. No network and no LLM.
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import { killGroup } from "../src/agents";
-import * as board from "../src/board";
 import { paths } from "../src/dir";
 import { appliedFormula } from "../src/formula";
 import { fireSchedules, lockHeld } from "../src/supervisor";
-import type { Run } from "../src/transcript";
-import { CLI, cleanup, type Dazzle, dz, mk, script, sleep, until } from "./helpers";
+import { cleanup, type Dazzle, done, dz, ECHO, fake, mk, promptOf as prompt, runs, says, sleep, stopSupervisors, until, up } from "./helpers";
 
-const sups: ReturnType<typeof Bun.spawn>[] = [];
-afterEach(async () => {
-  for (const s of sups.splice(0)) s.kill("SIGKILL");
-  await sleep(50);
-});
+afterEach(stopSupervisors);
 afterAll(cleanup);
 
-/** Replies "got it" to the first waiting message that isn't itself a reply, then sleeps. */
-const ECHO = `id=$(grep '^#[0-9]' "$1" | grep -v ' · re #' | head -1 | sed 's/^#\\([0-9]*\\).*/\\1/')
-if [ -z "$id" ]; then dazzle sleep "nothing to do" >/dev/null; exit 0; fi
-dazzle reply "$id" "got it" >/dev/null
-dazzle sleep "replied to $id" >/dev/null`;
-
-/** A dazzle whose every agent is the given shell script. */
-async function fake(body: string, o: { agents?: string[]; extra?: string; args?: string } = {}): Promise<Dazzle> {
-  const d = await mk();
-  const sh = script(d, "agent.sh", body);
-  const toml = `[dazzle]\nname = "t"\nhuman = "kei"\n${o.extra ?? ""}\n[defaults]\nharness = "command"\ncommand = "sh ${sh} {prompt_file} ${o.args ?? ""}"\nworkspace = "shared"\n[[rule]]\ntext = "Never touch the prod database."\n`;
-  writeFileSync(paths(d.dir).formula, toml);
-  expect((await dz(d, ["apply"])).code).toBe(0);
-  for (const name of o.agents ?? ["pike", "zebroid"]) expect((await dz(d, ["hire", "--persona", paths(d.dir).goal, "--name", name])).code).toBe(0);
-  return d;
-}
-
-function up(d: Dazzle, env: Record<string, string> = {}) {
-  const s = Bun.spawn(["bun", CLI, "up"], { cwd: d.root, env: { ...process.env, DAZZLE_DIR: d.dir, DAZZLE_TICK_MS: "60", ...env }, stdout: "ignore", stderr: "ignore" });
-  sups.push(s);
-  return s;
-}
-
-const runs = (d: Dazzle, agent: string) => d.db.query("SELECT * FROM runs WHERE agent = ? ORDER BY id").all(agent) as Run[];
-const done = (d: Dazzle, agent: string, n = 1): Promise<Run[]> =>
-  until(() => (runs(d, agent).filter((r) => r.status !== "running").length >= n ? runs(d, agent) : null), `${agent} to finish ${n} run(s)`);
-const says = (name: string, body: string, d: Dazzle, replyTo?: number) => board.post(d.db, { name, human: false }, { body, replyTo });
 const replies = (d: Dazzle, to: number) => (d.db.query("SELECT author, body FROM messages WHERE reply_to = ? ORDER BY id").all(to) as { author: string; body: string }[]).map((r) => `${r.author}: ${r.body}`);
-const prompt = (d: Dazzle, r: Run) => readFileSync(paths(d.dir).run(r.agent, r.id, "prompt"), "utf8");
 
 test("a mention wakes one agent, which replies and sleeps; mentions while idle merge into one run", async () => {
   const d = await fake(ECHO);
