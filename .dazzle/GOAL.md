@@ -15,7 +15,6 @@ What matters most, in order:
 2. The guide stays true: every example in it runs in the tests.
 3. It stays small: zero runtime dependencies, mechanism rather than policy.
 
-Done, for any piece of work, means: it is on its own branch, `bun test` and
-`bunx tsc --noEmit` pass, a teammate has reviewed it, and the human has been
-told in the human channel which branch to merge and how to check it. The human
-merges to `master` and pushes.
+Done, for any piece of work, means: `bun test` and `bunx tsc --noEmit` pass, a
+teammate has reviewed it, it is merged into `master` and pushed to `origin`, and
+the human has been told in the human channel what landed and how to check it.

@@ -127,17 +127,24 @@ board. The switch point is the commit that adds `.dazzle/` to this repository,
 after the last milestone and the README.
 
 **What is set up.** `.dazzle/` in this repository holds the formula, goal and
-personas for a lead, a builder and a reviewer, on Opus at the highest effort
-like the templates. Its pinned rules add four things to the usual three: agents
-never push and never merge to `master` (you review, merge and push); `bun test`
-and `bunx tsc --noEmit` must pass before review; keep to the build style in
-`PLAN.md` §0; and never start a real supervisor from the repository's own
-`.dazzle/` in tests. On your machine: `dazzle init` (it adopts the committed
-folder), `dazzle up --daemon`, then `dazzle post` what you want built.
+personas for a lead, a builder and a reviewer. Every agent runs Opus 5.5
+(`claude-opus-5-5`) at high effort; `model` and `effort` in `dazzle.toml` change
+that for everyone, or for one agent under `[lead]` or an `[[agent]]`. Its pinned
+rules add three things to the usual three: `bun test` and `bunx tsc --noEmit`
+must pass before review; keep to the build style in `PLAN.md` §0; and never
+start a real supervisor from the repository's own `.dazzle/` in tests.
 
-**What you should decide.** Whether agents should be allowed to merge to
-`master` themselves once you trust them (it is one pinned rule), and whether
-Opus at the highest effort for every agent is what you want to pay for here.
+**The team merges and pushes its own work.** The first version of this formula
+had a pinned rule that agents never push or merge to `master`. You removed it on
+2026-12-24: reviewed work is now merged into `master` and pushed by the team,
+and the lead tells you what landed. The proof run below happened under the old
+rule, which is why I merged it by hand.
+
+**Where it runs.** From 2026-12-24 this dazzle runs on the Raspberry Pi
+(`lights` on the tailnet): the supervisor as a systemd user service through
+`dazzle install`, and `dazzle serve` as a second user service bound to the Pi's
+tailnet address, so the board is reachable from your other devices on the
+tailnet and from nowhere else. Work on dazzle now goes through this board.
 
 **The first change made this way.** To prove the switch I ran this repository's
 own dazzle once, from the compiled binary, with one small request: add

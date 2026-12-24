@@ -9,8 +9,8 @@ human = "human"             # your @handle; @human always works too
 
 [defaults]
 harness = "claude-code"
-model = "opus"
-effort = "max"
+model = "claude-opus-5-5"   # every agent; set model or effort under [lead] or an [[agent]] to change one
+effort = "high"
 permission_mode = "bypassPermissions"
 workspace = "worktree"      # each agent gets its own git worktree and branch
 
@@ -32,9 +32,6 @@ text = "Commit often: commit each coherent step as soon as it works."
 
 [[rule]]
 text = "Never add AI attribution: no Co-Authored-By trailers for Claude or any AI, no 'Generated with' lines, in commits or PRs."
-
-[[rule]]
-text = "Never push, and never commit to or merge into master. Work on your own branch; the human reviews it, merges it and pushes."
 
 [[rule]]
 text = "Before asking for review, `bun test` and `bunx tsc --noEmit` must both pass. Say that you ran them and what they printed."
