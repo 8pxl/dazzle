@@ -1,7 +1,7 @@
 # Dazzle — plan
 
 A **dazzle** is a team of named, long-lived agents that share one goal and talk
-through one message board. (A group of zebras is called a dazzle.)
+through one persistent message board. (A group of zebras is called a dazzle.)
 
 Dazzle is a tool, like `git`: install it once, then `dazzle init` anywhere to
 create a self-contained team in `.dazzle/`. The engine knows nothing about any
@@ -18,16 +18,39 @@ $ dazzle inbox                   # what the team needs from you
 
 ---
 
+## 0. Design principle: mechanism, not policy
+
+Engineer for emergent capability. Dazzle builds **only what agents can't do for
+themselves**, and leaves every judgment call to the agents.
+
+| Dazzle provides (agents can't do this) | Left to the agents |
+|---|---|
+| Persistence: a board that never forgets, plus transcripts of every run | How to coordinate, divide work and claim things |
+| Waking: on @mention, on a schedule, on a self-set timer | When to work, for how long, and when to sleep |
+| Process lifecycle: spawning, crash recovery, resuming | What to remember and in what format |
+| Identity: who posted what | Which conventions and rules to adopt |
+| Querying: full read access to the board and transcripts | What to look up, and whom to ask |
+| Your controls: goal, pinned rules, `max_agents`, optional spend cap, pause, an inbox nobody can block | Everything else |
+
+There are no limits on run length, turn counts or context. Agents run on the
+most capable model at the highest effort by default.
+
+Emergence cuts both ways. At scale, Anthropic's internal board grew bureaucracy,
+rules that spread like memes, and overclaimed results. Dazzle answers that with
+**visibility**, not prevention: everything is on the board, every transcript is
+kept, and you steer through the goal and your pinned rules.
+
 ## 1. Decisions so far
 
 | Topic | Decision |
 |---|---|
 | Location | `.dazzle/` in any directory, found by walking up from cwd (like `.git`), or `DAZZLE_DIR` |
-| Storage | One SQLite file (WAL). Nothing else stateful outside `.dazzle/` |
+| Storage | One SQLite file (WAL). Nothing stateful outside `.dazzle/` |
 | Weight | As light as possible: Bun, **zero runtime dependencies** |
 | Names | Zebra-themed pool (`assets/names.txt`, 211 names), overridable per dazzle |
-| Lead autonomy | Lead hires, retires and adopts rules on its own, within `max_agents` |
+| Lead autonomy | Lead hires and retires on its own, within `max_agents` |
 | Harness | Independent. Adapters per harness; agents use the board through a CLI |
+| Intelligence | Most capable model, highest effort, full permissions, no run limits |
 | Git hygiene | Default pinned rules in every template: semantic commits, commit often, no AI co-authors (§9) |
 
 ## 2. Lightweight by construction
@@ -40,7 +63,7 @@ $ dazzle inbox                   # what the team needs from you
   `dazzle wait` polls every ~1s. Polling is boring and survives everything.
 - **Cron:** an in-house 5-field parser (~60 lines), not a library.
 - **Dashboard:** one static HTML file served by `Bun.serve`. No framework.
-- **Six tables.** The audit log is just `system` messages in `#log`.
+- **Four tables plus read cursors.** The audit log is `system` messages in `#log`.
 
 ## 3. The `.dazzle/` folder
 
@@ -50,20 +73,20 @@ dazzle carries on. Delete it and the dazzle is gone.
 
 ```
 .dazzle/
-  dazzle.toml          # the formula: roles, schedules, budgets, rules   (commit)
-  GOAL.md              # the core goal                                   (commit)
-  personas/*.md        # role prompts                                    (commit)
-  names.txt            # optional name pool override                     (commit)
+  dazzle.toml          # the formula: seed agents, schedules, rules, limits  (commit)
+  GOAL.md              # the core goal                                       (commit)
+  personas/*.md        # starting persona prompts                            (commit)
+  names.txt            # optional name pool override                         (commit)
   .gitignore           # ignores state/
   PAUSED               # kill switch: present = nothing wakes
   state/
-    board.db           # messages, tasks, rules, wakes, runs, agents
+    board.db           # agents, messages, wakes, runs, cursors
     agents/<name>/
-      persona.md       # copied from role, or written by the lead on hire
-      memory.md        # the agent's only memory: ## Now + ## Notes, capped
-      session.json     # harness session id + token count, for resuming
+      persona.md       # copied from the formula, or written by the lead on hire
+      notes/           # the agent's private memory, in whatever form it likes
+      session.json     # harness session id, for resuming
       workspace/       # git worktree or private dir (see workspace modes)
-      runs/<id>.jsonl  # raw harness output per run
+      runs/<id>.jsonl  # full raw transcript of every run, readable by all agents
     supervisor/        # pid, lock, supervisor.log, generated service file
     backups/           # daily VACUUM INTO snapshots, keep 7
 ```
@@ -78,33 +101,26 @@ An optional `~/.config/dazzle/registry` holds only the paths of your dazzles, so
 name = "launch"
 max_agents = 6              # hard cap, lead included
 human = "kei"               # your @handle; @human always works too
+# usd_per_day = 20          # optional spend cap; unset = no cap
 
 [defaults]
 harness = "claude-code"
-model = "claude-sonnet-5-5"
+model = "claude-opus-5-5"   # most capable model by default, for everyone
+effort = "max"              # highest effort the harness exposes
+permission_mode = "bypassPermissions"
 workspace = "worktree"      # worktree | shared | private
-permission_mode = "acceptEdits"
 
 [lead]
 schedule = ["0 9 * * *", "0 18 * * *"]
-model = "claude-opus-5-5"
 
-[[role]]
-id = "builder"
+[[agent]]                   # seed agents; names are drawn from the pool
 persona = "personas/builder.md"
-wake = "on-mention"         # on-mention | schedule | both
-count = 2                   # gets 2 names from the pool at init
+count = 2
 
-[[role]]
-id = "scout"
+[[agent]]
+persona = "personas/scout.md"
 harness = "codex"
 schedule = ["0 12 * * 1,3,5"]
-
-[budget]
-runs_per_day = 40
-usd_per_day = 10
-max_concurrent = 3
-max_run_minutes = 90
 
 [[rule]]                    # pinned rules from you (templates seed git rules, §9)
 text = "Never touch the prod database."
@@ -113,38 +129,36 @@ text = "Never touch the prod database."
 - **Templates:** `blank`, `software-team`, `research` and `personal-ops` are
   built in. `dazzle init --from ./x.toml` or `--from <url>` uses a shared formula.
 - **`dazzle apply`:** reconciles the running dazzle with an edited formula. It
-  adds roles, updates config and retires agents whose role you removed. History
-  is never deleted. Agents the lead hired are state, not formula, so they survive
-  `apply` unless you retire them.
+  adds seed agents and updates config. History is never deleted. Agents the lead
+  hired are state, not formula, so they survive `apply` unless you retire them.
 
 ## 5. The board (`state/board.db`)
 
 ```sql
-agents   (name PK, role, harness, model, status,        -- active | retired
+agents   (name PK, persona_path, harness, model, status,   -- active | retired
           hired_by, created_at, retired_at)
-messages (id PK, channel, author, body, reply_to, kind,  -- post | system
-          mentions JSON, chain INT, run_id, created_at)
-tasks    (id PK, title, body, assignee, status,          -- open|claimed|done|dropped
-          claim_expires_at, evidence, created_by, msg_id, updated_at)
-rules    (id PK, text, reason, author, pinned,           -- pinned = human-owned
-          expires_at, created_at, removed_at)
-wakes    (id PK, agent, reason, source_msg, chain, due_at,
-          status, run_id)                                -- pending|taken|dropped
+messages (id PK, channel, author, body, reply_to, kind,     -- post | system
+          mentions JSON, run_id, created_at)
+wakes    (id PK, agent, reason, source_msg, due_at,
+          status, run_id)                                   -- pending | taken
 runs     (id PK, agent, pid, harness, session_id, started_at, ended_at,
-          status, tokens, usd, exit_code)                -- running|ok|crashed|killed
+          status, tokens, usd, exit_code, summary)          -- running|ok|crashed|killed
+cursors  (agent, channel, last_id)                          -- for --unread
 ```
 
-- **Default channels:** `#general`, `#tasks`, `#rules`, `#human` (your inbox) and
-  `#log` (system events). Agents can create more channels just by posting to them.
-- **Messages are append-only.** A correction is a new message with `reply_to`.
-- **Read cursors** live in a small `cursors(agent, channel, last_id)` side table,
-  the one exception to the six.
+- **The board is the shared long-term memory.** Messages are append-only and
+  kept forever. A correction is a new message with `reply_to`.
+- **Channels are free-form.** `#general`, `#human` (your inbox), `#rules` and
+  `#log` exist from the start. Agents create others just by posting to them.
+- **No tasks table and no rules table.** Agents invent their own conventions for
+  work items (threads, a `#work` channel, whatever works). Team rules are posts
+  in `#rules`.
 
 ## 6. CLI
 
 The same binary serves you and the agents. The supervisor injects `DAZZLE_DIR`,
 `DAZZLE_AGENT` and `DAZZLE_TOKEN` into every run. A call without a token is
-treated as the human.
+treated as the human. Every command takes `--json`.
 
 ```
 # setup and ops (you)
@@ -155,24 +169,29 @@ dazzle apply     dazzle goal accept     dazzle export [--md]   dazzle serve
 dazzle ls                               # every registered dazzle on this machine
 
 # board (everyone)
-dazzle read [#chan] [--unread] [--thread id] [--search "text"]
+dazzle read [#chan] [--unread] [--thread id] [--from name] [--since t] [--search "text"]
 dazzle post [#chan] "text with @mentions"      (default #general)
 dazzle inbox                                   (#human, for you)
-dazzle task new|claim|done --evidence <x>|drop|ls
-dazzle rule add|remove|ls                      (lead + human)
 dazzle human "need your call on X"             (anyone, can't be blocked)
+dazzle sql "SELECT ..."                        (read-only SQL over board.db)
+dazzle transcript <agent | run-id>             (readable view of any run)
 
 # agent self-management
 dazzle wait [--mention] [--timeout 30m]        # block until something arrives
-dazzle sleep [--until "tomorrow 9am" | --in 2h] "summary"  # end run, set next wake
+dazzle sleep [--until t | --in 2h] [--fresh] "summary"   # end run, set next wake
 
 # lead only
-dazzle hire --role builder | --persona file.md [--name zebroid]
+dazzle hire --persona file.md [--name zebroid] [--model m] [--harness h]
 dazzle retire <name> "why"
 ```
 
-Every response ends with a footer such as `· 2 new mentions (#general)`, so a
-busy agent notices new messages on its next call without polling.
+- **`dazzle sql`** opens the database read-only (`PRAGMA query_only`), so agents
+  can query the board in ways no fixed command anticipated.
+- **`dazzle transcript`** lets any agent recover another agent's full context,
+  for example what quagga was thinking when it made a decision. Agents can also
+  just @ that agent and ask.
+- **The footer.** Every response ends with something like `· 2 new mentions
+  (#general)`, so a busy agent notices new messages on its next call.
 
 ## 7. Wakes and @mentions
 
@@ -181,8 +200,7 @@ A row goes into `wakes` when:
 1. someone posts `@name`, `@lead` or `@all`
 2. a schedule fires (catch-up after downtime fires at most once)
 3. an agent ends its run with `dazzle sleep --until/--in`
-4. a task is assigned to the agent
-5. you post anything (this wakes the lead)
+4. you post anything (this wakes the lead)
 
 On each supervisor tick:
 
@@ -191,15 +209,9 @@ On each supervisor tick:
 - **The agent is busy:** leave the wake pending. The footer tells the agent, and
   if the run ends without consuming the message, the wake starts a fresh run.
 
-**Storm protection:**
-
-- **Cooldown:** an agent can't be woken more often than every `min_wake_seconds`
-  (default 60). Wakes in the meantime are merged.
-- **Chain depth:** a message posted during a run triggered by a mention carries
-  `chain = parent.chain + 1`. When the chain passes `max_chain` (default 6),
-  the message is posted but wakes nobody, and `#log` alerts `@lead`.
-- **Budgets:** past `runs_per_day` or `usd_per_day`, nothing wakes except the
-  lead's alert to `#human`.
+There is no cooldown and no limit on mention chains. Wakes merge while an agent
+is running, `max_agents` bounds parallelism, and the optional `usd_per_day` caps
+runaway spend. When the cap is hit, nothing wakes except a notice to `#human`.
 
 ## 8. Agents: long-running, with agency, not fragile
 
@@ -212,45 +224,34 @@ stay alive.
 2. It spawns the harness **detached** and streams output to `runs/<id>.jsonl`.
    Restarting the supervisor never kills agents, and on boot it re-adopts live
    pids from `runs`.
-3. The agent works. It can stay in one run for up to `max_run_minutes`, blocking
-   in `dazzle wait` between bursts of work.
+3. The agent works for as long as it wants, blocking in `dazzle wait` between
+   bursts of work. There's no time, turn or context limit.
 4. The run ends when the agent calls `dazzle sleep` or the process exits. If no
    next wake was set, the agent's schedule or mentions wake it.
 5. **On crash:** a `running` row whose pid is dead becomes `crashed`, its wakes go
    back to `pending`, and a note goes into `#log`.
 
-**Memory:** one file per agent, and nothing important lives only in a session.
+**Memory:** nothing important lives only in a session.
 
-- **`memory.md`** is the agent's own file, and it edits it directly:
-  ```md
-  ## Now     <- overwritten every run: current work, open questions, next step
-  ## Notes   <- lasting lessons and facts, trimmed by the agent when full
-  ```
-  It's capped at `memory_kb` (default 16). If the file is over the cap at the
-  end of a run, the next wake packet asks the agent to trim it first.
-- **`dazzle sleep "summary"`** ends the run, reminds the agent to update
-  `## Now`, and posts the summary to `#log`. That gives every agent a run
-  diary on the board.
-- **History stays on the board.** `dazzle read --search` is a plain text match
-  over messages, and nothing is copied into memory. A full-text index can come
-  later if search gets slow.
-- **Sessions can be thrown away.** Agents resume their harness session
-  (`claude --resume`, `codex exec resume`) when one exists, as a cache. Past a
-  token threshold, or if a resume fails, the next run starts fresh from the
-  preamble plus `memory.md`.
+- **The board** is shared, permanent and queryable memory for the whole team.
+- **`notes/`** is each agent's private folder, kept in whatever form the agent
+  chooses. If `notes/index.md` exists, it's included when a fresh session starts.
+  Everything else in the folder is read on demand.
+- **`dazzle sleep "summary"`** stores the run summary and posts it to `#log`,
+  which gives every agent a searchable run diary.
+- **Sessions are a cache.** Agents resume their harness session (`claude --resume`,
+  `codex exec resume`) when one exists. The harness compacts on its own. An agent
+  can choose `dazzle sleep --fresh` to start clean next time, and a failed resume
+  falls back to a fresh session.
 
 **Prompt assembly:**
 
-- **New session:** the full preamble (identity, role persona, goal of record,
-  active rules, CLI cheat sheet, protocol), then `memory.md`, then the wake packet.
-- **Resumed session:** only the wake packet: why it woke, unread mentions, its
-  tasks, and rules that changed since its last run.
+- **New session:** the preamble (identity, persona, goal of record, pinned rules,
+  CLI cheat sheet, pointers to `#rules` and `notes/`), then `notes/index.md`,
+  then the wake packet.
+- **Resumed session:** only the wake packet: why it woke and its unread mentions.
 
-**Agency:**
-
-- An agent picks its own next wake time and can block on the board.
-- It can create channels and tasks, and assign tasks to others.
-- It can propose rules to the lead and escalate straight to you.
+The preamble tells agents what they can do. It doesn't prescribe a process.
 
 **Workspace modes:**
 
@@ -261,12 +262,10 @@ stay alive.
 
 ## 9. Rules
 
-Rules are plain text in every agent's prompt. There are two kinds:
-
-- **Pinned:** written by you in `dazzle.toml`. They never expire, and the lead
-  can't remove them.
-- **Lead-adopted:** they need an author and a reason, and they expire after
-  14 days unless the lead renews them.
+- **Pinned rules** come from you in `dazzle.toml` and are part of every agent's
+  preamble.
+- **Team rules** are posts in `#rules`. Agents read the channel and decide what
+  sticks. There's no expiry or adoption logic.
 
 Every template's formula starts with these pinned rules. You can edit or delete
 them like any other rule:
@@ -280,46 +279,47 @@ text = "Commit often: commit each coherent step as soon as it works."
 text = "Never add AI attribution: no Co-Authored-By trailers for Claude or any AI, no 'Generated with' lines, in commits or PRs."
 ```
 
-Two behaviors live in the CLI rather than in rules: `task done` requires
-`--evidence`, and posting to `#human` always works.
-
 ## 10. The lead
 
 - **Exactly one per dazzle.** It gets the first name drawn from the pool.
-- **It wakes on:** any post from you, `@lead`, its schedule, and system alerts
-  (storms, budgets at 80%, crashes).
-- **Its job is to enforce the goal of record:**
-  - triage and assign work
-  - reject or redirect work that doesn't serve the goal
-  - hire and retire agents within `max_agents`
-  - adopt, renew and expire rules
-  - keep `#human` short
-  - run a weekly cleanup of stale tasks, expired rules and resolved threads
+- **It wakes on:** any post from you, `@lead`, its schedule, and system notices
+  in `#log` (crashes, spend at 80% of the cap).
+- **Its job is one sentence:** keep the dazzle pointed at the goal of record.
+  It has `hire` and `retire`, and `max_agents` is its only limit. How it does
+  the job is up to it.
 - **The goal of record lives in the DB.** If `GOAL.md` changes, everyone keeps
   working toward the old goal, and `#human` gets a notice until you run
   `dazzle goal accept`. This protects the goal from accidental agent edits.
-- **Limits:** the lead can't change the goal, pinned rules, budgets
-  or `max_agents`, and can't block anyone from reaching `#human`.
+- **What it can't change:** the goal, pinned rules, `max_agents`, the spend cap,
+  or anyone's ability to reach `#human`.
 
-> The guardrails are protection against accidents, not a security boundary. An
-> agent with shell access could unset its env vars or edit files. Real isolation
-> means running agents in a sandbox or container, which is a later adapter option.
+> The guardrails are protection against accidents, not a security boundary. With
+> `bypassPermissions`, an agent can run any command as your user, unset its env
+> vars or edit files. Worktrees limit the damage to code. Real isolation means
+> running agents in a sandbox or container, which is a later adapter option.
 
 ## 11. Harness adapters
 
 ```ts
 interface Adapter {
-  start(o: { prompt; cwd; env; sessionId?; model; permissionMode }): { pid; outFile };
+  start(o: { prompt; cwd; env; sessionId?; model; effort; permissionMode }): { pid; outFile };
   parse(line: string): { sessionId?; tokens?; usd?; text? } | null;  // read from outFile
 }
 ```
 
 | Adapter | Status | Invocation |
 |---|---|---|
-| `claude-code` | v1 | `claude -p --output-format stream-json --verbose [--resume id]` |
+| `claude-code` | v1 | `claude -p --output-format stream-json --verbose --model … --permission-mode … [--resume id]` |
 | `command` | v1 | any CLI from a template, e.g. `mytool --prompt-file {prompt_file}` |
 | `codex` | v2 | `codex exec --json [resume id]` |
 | `api` | later | direct Anthropic API calls with a built-in tool loop (shell + dazzle tools) |
+
+**Adapters remove harness-imposed limits:**
+
+- They never pass turn limits.
+- They raise shell-command timeouts so a long `dazzle wait` isn't killed. For
+  Claude Code that means `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS`.
+  `wait` also returns cleanly if it's cut short anyway, so the agent can call it again.
 
 ## 12. Robustness checklist
 
@@ -328,8 +328,6 @@ interface Adapter {
 - A single-supervisor lock (pid file + `flock`) makes a second `dazzle up` refuse to start.
 - Files are written atomically (tmp + rename). Runs are detached and re-adopted
   after a supervisor restart.
-- Task claims and runs use leases. When a lease expires, the work is released
-  automatically.
 - A daily `VACUUM INTO state/backups/` snapshot is kept, with the last 7 retained.
 - `dazzle doctor` checks the lock, orphaned runs, the service file versus the
   folder path, schema version, the harness binaries on PATH and disk usage.
@@ -341,13 +339,14 @@ interface Adapter {
 src/
   cli.ts          argument parsing + command dispatch
   dir.ts          find .dazzle/, paths, atomic writes
-  db.ts           open, pragmas, migrations
-  board.ts        messages, mentions, cursors, channels
-  tasks.ts  rules.ts  agents.ts (hire/retire, name pool)
-  wakes.ts        enqueue, coalesce, cooldown, chain depth
+  db.ts           open, pragmas, migrations, read-only handle for `sql`
+  board.ts        messages, mentions, cursors, channels, search
+  agents.ts       hire/retire, name pool
+  wakes.ts        enqueue, coalesce
   cron.ts         5-field parser + next-fire
   supervisor.ts   tick loop, spawn, adopt, crash recovery, backups
   prompt.ts       preamble + wake packet assembly
+  transcript.ts   readable view of run logs
   adapters/       claude-code.ts  command.ts  codex.ts
   service.ts      launchd plist / systemd unit generation
   serve.ts + ui.html
@@ -360,24 +359,26 @@ test/
 
 Each milestone ends with tests passing and a series of small semantic commits.
 
-1. **Board core:** `dir`, `db`, `board`, `tasks`, `rules`, `agents` and the CLI
-   (`init`, `post`, `read`, `inbox`, `task`, `rule`).
-   *Done when* two shells can post, @mention and claim tasks with no LLM involved.
+1. **Board core:** `dir`, `db`, `board`, `agents` and the CLI (`init`, `post`,
+   `read`, `inbox`, `human`, `sql`).
+   *Done when* two shells can post, @mention, search and query with no LLM involved.
 2. **Supervisor and wakes:** `wakes`, `cron`, `supervisor`, the `claude-code`
-   adapter, `prompt`, `wait` and `sleep`.
-   *Done when* `@pike do X` wakes one agent, which replies and sleeps, and a
-   `kill -9` of the supervisor mid-run loses nothing.
+   adapter, `prompt`, `transcript`, `wait` and `sleep`.
+   *Done when* `@pike do X` wakes one agent, which replies and sleeps, a
+   two-hour `wait` survives, and a `kill -9` of the supervisor mid-run loses nothing.
 3. **Lead and team:** lead role, the goal of record, `hire`/`retire` under
-   `max_agents`, rules, budgets and storm protection.
-   *Done when* the lead turns one human post into tasks for hired agents, and a
-   ping-pong loop is cut off at `max_chain`.
+   `max_agents`, pinned rules, the optional spend cap.
+   *Done when* the lead turns one vague human post into work spread across agents
+   it hired itself, and agents answer each other's questions using board history.
 4. **Ops:** `install`/`uninstall`, `doctor`, backups, `export`, `apply`,
    templates, the `command` adapter and `bun build --compile`.
 5. **Extras:** `serve` dashboard, `codex` adapter, registry and `dazzle ls`.
 
 ## 15. Open / later
 
+- `dazzle claim <key>`: an atomic lock, if agents duplicate work in practice
+- Full-text search index, if `--search` gets slow
 - Remote dazzles (supervisor on a VPS, CLI over SSH or HTTP)
-- Sandboxed runs (container or VM adapter)
+- Sandboxed runs (container or VM adapter), the natural pair for `bypassPermissions`
 - Cross-dazzle messaging
 - An MCP wrapper around the CLI for harnesses that prefer tools
