@@ -13,9 +13,9 @@ import type { Run } from "../src/transcript";
 export const CLI = join(import.meta.dir, "..", "src", "cli.ts");
 const made: string[] = [];
 
-// Tests never touch the real registry or home directory.
+// Tests never touch the real registry or home directory. Every test file in a run shares this home,
+// and writing the registry recreates it, so every cleanup() removes it again rather than only the first.
 const home = mkdtempSync(join(tmpdir(), "dazzle-home-"));
-made.push(home);
 process.env.XDG_CONFIG_HOME = join(home, ".config");
 process.env.USER = "kei";
 for (const k of ["DAZZLE_DIR", "DAZZLE_AGENT", "DAZZLE_TOKEN", "DAZZLE_RUN"]) delete process.env[k];
@@ -37,7 +37,7 @@ export async function mk(o: { toml?: string; agents?: string[] } = {}): Promise<
 }
 
 export function cleanup(): void {
-  for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
+  for (const d of [...made.splice(0), home]) rmSync(d, { recursive: true, force: true });
 }
 
 export const agentEnv = (dir: string, name: string, run?: number) => ({
