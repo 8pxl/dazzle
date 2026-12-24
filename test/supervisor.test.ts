@@ -1,0 +1,287 @@
+// The supervisor, driven end to end with fake agents: small shell scripts run through the
+// `command` harness. No network and no LLM.
+import { afterAll, afterEach, expect, test } from "bun:test";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { killGroup } from "../src/agents";
+import * as board from "../src/board";
+import { paths } from "../src/dir";
+import { appliedFormula } from "../src/formula";
+import { fireSchedules, lockHeld } from "../src/supervisor";
+import type { Run } from "../src/transcript";
+import { CLI, cleanup, type Dazzle, dz, mk, script, sleep, until } from "./helpers";
+
+const sups: ReturnType<typeof Bun.spawn>[] = [];
+afterEach(async () => {
+  for (const s of sups.splice(0)) s.kill("SIGKILL");
+  await sleep(50);
+});
+afterAll(cleanup);
+
+/** Replies "got it" to the first waiting message that isn't itself a reply, then sleeps. */
+const ECHO = `id=$(grep '^#[0-9]' "$1" | grep -v ' · re #' | head -1 | sed 's/^#\\([0-9]*\\).*/\\1/')
+if [ -z "$id" ]; then dazzle sleep "nothing to do" >/dev/null; exit 0; fi
+dazzle reply "$id" "got it" >/dev/null
+dazzle sleep "replied to $id" >/dev/null`;
+
+/** A dazzle whose every agent is the given shell script. */
+async function fake(body: string, o: { agents?: string[]; extra?: string; args?: string } = {}): Promise<Dazzle> {
+  const d = await mk();
+  const sh = script(d, "agent.sh", body);
+  const toml = `[dazzle]\nname = "t"\nhuman = "kei"\n${o.extra ?? ""}\n[defaults]\nharness = "command"\ncommand = "sh ${sh} {prompt_file} ${o.args ?? ""}"\nworkspace = "shared"\n[[rule]]\ntext = "Never touch the prod database."\n`;
+  writeFileSync(paths(d.dir).formula, toml);
+  expect((await dz(d, ["apply"])).code).toBe(0);
+  for (const name of o.agents ?? ["pike", "zebroid"]) expect((await dz(d, ["hire", "--persona", paths(d.dir).goal, "--name", name])).code).toBe(0);
+  return d;
+}
+
+function up(d: Dazzle, env: Record<string, string> = {}) {
+  const s = Bun.spawn(["bun", CLI, "up"], { cwd: d.root, env: { ...process.env, DAZZLE_DIR: d.dir, DAZZLE_TICK_MS: "60", ...env }, stdout: "ignore", stderr: "ignore" });
+  sups.push(s);
+  return s;
+}
+
+const runs = (d: Dazzle, agent: string) => d.db.query("SELECT * FROM runs WHERE agent = ? ORDER BY id").all(agent) as Run[];
+const done = (d: Dazzle, agent: string, n = 1): Promise<Run[]> =>
+  until(() => (runs(d, agent).filter((r) => r.status !== "running").length >= n ? runs(d, agent) : null), `${agent} to finish ${n} run(s)`);
+const says = (name: string, body: string, d: Dazzle, replyTo?: number) => board.post(d.db, { name, human: false }, { body, replyTo });
+const replies = (d: Dazzle, to: number) => (d.db.query("SELECT author, body FROM messages WHERE reply_to = ? ORDER BY id").all(to) as { author: string; body: string }[]).map((r) => `${r.author}: ${r.body}`);
+const prompt = (d: Dazzle, r: Run) => readFileSync(paths(d.dir).run(r.agent, r.id, "prompt"), "utf8");
+
+test("a mention wakes one agent, which replies and sleeps; mentions while idle merge into one run", async () => {
+  const d = await fake(ECHO);
+  const ask = says("zebroid", "@pike which branch has the auth fix?", d);
+  says("zebroid", "@pike also: is staging up?", d);
+  says("zebroid", "@pike and one more thing", d);
+  up(d);
+  const [run] = await done(d, "pike");
+  expect(run).toMatchObject({ status: "ok", exit_code: 0, summary: `replied to ${ask.id}`, harness: "command" });
+  expect(replies(d, ask.id)).toEqual(["pike: got it"]);
+  // The reply woke zebroid (its author); nobody else ran.
+  expect(await done(d, "zebroid")).toMatchObject([{ status: "ok", summary: "nothing to do" }]);
+  await sleep(300);
+  expect(runs(d, "pike").length).toBe(1);
+  expect(runs(d, "quagga").length).toBe(0);
+  expect(d.db.query("SELECT body FROM messages WHERE channel = 'log' AND body LIKE 'pike ended run%'").get()).toEqual({ body: `pike ended run ${run!.id}: replied to ${ask.id}` });
+
+  // The run's prompt: who it is, the goal, the pinned rules, the guide, then why it woke.
+  const p = prompt(d, run!);
+  expect(p).toContain('You are pike, a member of the dazzle "t"');
+  expect(p).toContain("Never touch the prod database.");
+  expect(p).toContain("## Use dazzle terminology");
+  expect(p).toContain("- zebroid mentioned you in general (#" + ask.id + ")");
+  expect(p).toContain("@pike and one more thing");
+
+  const t = await dz(d, ["transcript", "pike"]);
+  expect(t.out).toContain(`run ${run!.id} · pike · ok`);
+  expect(t.out).toContain("@pike which branch has the auth fix?");
+  expect((await dz(d, ["transcript", "nobody"])).err).toContain("no runs yet");
+}, 30_000);
+
+test("a mention that arrives during a run stays pending and starts the next run", async () => {
+  const d = await fake(`sleep 0.6\n${ECHO}`);
+  const first = says("zebroid", "@pike first", d);
+  up(d);
+  await until(() => runs(d, "pike").length === 1, "the first run to start");
+  const second = says("zebroid", "@pike second", d);
+  // The busy agent is told by the footer of its next command.
+  expect((await dz(d, ["whoami"], { as: "pike" })).out).toEndWith("· 1 new mention (general)\n");
+  const [r1, r2] = await done(d, "pike", 2);
+  expect(prompt(d, r1!)).not.toContain("@pike second");
+  expect(prompt(d, r2!)).toContain("@pike second");
+  expect(replies(d, first.id)).toEqual(["pike: got it"]);
+  expect(replies(d, second.id)).toEqual(["pike: got it"]);
+}, 30_000);
+
+test("a crashed run is recorded, its wakes are queued again, and the lead is told once", async () => {
+  // Crashes the first time, works the second.
+  const d = await fake(`if [ ! -f crashed ]; then touch crashed; echo "boom" >&2; exit 3; fi\n${ECHO}`);
+  const ask = says("zebroid", "@pike do X", d);
+  up(d);
+  const [crashed] = await done(d, "pike");
+  expect(crashed).toMatchObject({ status: "crashed", exit_code: 3 });
+  const wake = d.db.query("SELECT status, run_id, due_at FROM wakes WHERE agent = 'pike' AND source_msg = ?").get(ask.id) as { status: string; run_id: number | null; due_at: string };
+  expect(wake).toMatchObject({ status: "pending", run_id: null });
+  expect(Date.parse(wake.due_at)).toBeGreaterThan(Date.now() + 5_000); // retried after a pause, not in a tight loop
+  const note = d.db.query("SELECT id, body FROM messages WHERE channel = 'log' AND body LIKE '%crashed%'").get() as { id: number; body: string };
+  expect(note.body).toContain(`pike's run ${crashed!.id} crashed (exit code 3)`);
+  expect(d.db.query("SELECT agent, reason FROM wakes WHERE source_msg = ?").all(note.id)).toEqual([{ agent: "quagga", reason: "system" }]);
+  expect((await dz(d, ["transcript", String(crashed!.id)])).out).toContain("boom");
+
+  d.db.run("UPDATE wakes SET due_at = ? WHERE agent = 'pike'", [new Date().toISOString()]); // skip the pause
+  const [, retry] = await done(d, "pike", 2);
+  expect(retry).toMatchObject({ status: "ok" });
+  expect(prompt(d, retry!)).toContain(`Your previous run (${crashed!.id}) crashed`);
+  expect(replies(d, ask.id)).toEqual(["pike: got it"]);
+}, 30_000);
+
+test("kill -9 of the supervisor mid-run loses nothing: a new one adopts the run", async () => {
+  const d = await fake(`sleep 1.2\n${ECHO}`);
+  const ask = says("zebroid", "@pike do X", d);
+  const first = up(d);
+  const pid = (await until(() => runs(d, "pike")[0]?.pid, "the run to start")) as number;
+  first.kill("SIGKILL");
+  await first.exited;
+  await until(() => !lockHeld(d.dir), "the dead supervisor's lock to clear");
+  expect(() => process.kill(pid, 0)).not.toThrow(); // the agent is still working
+
+  up(d);
+  const [run, ...more] = await done(d, "pike");
+  expect(run).toMatchObject({ status: "ok", exit_code: 0, pid });
+  expect(more).toEqual([]); // adopted, not started again
+  expect(replies(d, ask.id)).toEqual(["pike: got it"]);
+  expect(readFileSync(paths(d.dir).log, "utf8")).toContain(`adopted run ${run!.id} (pike, pid ${pid})`);
+}, 30_000);
+
+test("a run that finishes while no supervisor is alive is picked up by the next one", async () => {
+  const d = await fake(`sleep 0.4\n${ECHO}`);
+  const ask = says("zebroid", "@pike do X", d);
+  const first = up(d);
+  await until(() => runs(d, "pike")[0]?.pid, "the run to start");
+  first.kill("SIGKILL");
+  await until(() => replies(d, ask.id).length === 1, "the agent to finish on its own");
+  await sleep(200);
+  expect(runs(d, "pike")[0]!.status).toBe("running"); // nobody has noticed yet
+  up(d);
+  expect(await done(d, "pike")).toMatchObject([{ status: "ok", exit_code: 0 }]);
+}, 30_000);
+
+test("an agent process killed from outside counts as a crash", async () => {
+  const d = await fake(`sleep 30\n${ECHO}`);
+  says("zebroid", "@pike do X", d);
+  up(d);
+  killGroup((await until(() => runs(d, "pike")[0]?.pid, "the run to start")) as number, "SIGKILL");
+  expect(await done(d, "pike")).toMatchObject([{ status: "crashed", exit_code: null }]);
+  expect(d.db.query("SELECT body FROM messages WHERE body LIKE '%its process was killed%'").get()).toBeTruthy();
+}, 30_000);
+
+test("a second supervisor refuses to start", async () => {
+  const d = await fake(ECHO);
+  up(d);
+  await until(() => lockHeld(d.dir), "the supervisor to take the lock");
+  const second = await dz(d, ["up"]);
+  expect(second.code).toBe(1);
+  expect(second.err).toContain("a supervisor is already running");
+  expect((await dz(d, ["up"], { as: "pike" })).err).toContain("only the human");
+
+  expect((await dz(d, ["status"])).out).toContain("supervisor: running");
+  expect((await dz(d, ["down"])).out).toContain("Supervisor stopped.");
+  expect(lockHeld(d.dir)).toBe(false);
+  expect(existsSync(paths(d.dir).pid)).toBe(false);
+}, 30_000);
+
+test("sleep sets the next wake, and a run that lingers after sleep is stopped", async () => {
+  const d = await fake(`dazzle sleep --in 2h "Migrated 3 of 5 pages."\nsleep 30`);
+  says("zebroid", "@pike do X", d);
+  up(d, { DAZZLE_GRACE_MS: "300" });
+  const t0 = Date.now();
+  const [run] = await done(d, "pike");
+  expect(run).toMatchObject({ status: "ok", summary: "Migrated 3 of 5 pages.", exit_code: null });
+  expect(Date.now() - t0).toBeLessThan(10_000);
+  const timer = d.db.query("SELECT due_at FROM wakes WHERE agent = 'pike' AND reason = 'timer' AND status = 'pending'").get() as { due_at: string };
+  expect(Math.abs(Date.parse(timer.due_at) - (t0 + 2 * 3600_000))).toBeLessThan(60_000);
+  await sleep(300);
+  expect(runs(d, "pike").length).toBe(1); // a future timer doesn't wake it now
+  expect((await dz(d, ["status"])).out).toMatch(/pike: idle, wakes \d{4}-/);
+}, 30_000);
+
+test("an agent stays alive across runs: its session is resumed unless it asks for a fresh one", async () => {
+  // Prints a session id like a harness would, and does what the message that woke it says.
+  const body = `echo "{\\"session_id\\":\\"s-$DAZZLE_RUN\\",\\"text\\":\\"resuming [$2]\\"}"
+if grep -q 'please crash' "$1"; then exit 1; fi
+if grep -q 'start fresh' "$1"; then dazzle sleep --fresh "starting over" >/dev/null; else dazzle sleep "napping" >/dev/null; fi`;
+  const d = await fake(body, { args: "{session_id}" });
+  up(d);
+  const next = async (n: number, text: string) => {
+    says("zebroid", `@pike ${text}`, d);
+    const r = (await done(d, "pike", n))[n - 1]!;
+    return { r, out: readFileSync(paths(d.dir).run("pike", r.id, "jsonl"), "utf8"), p: prompt(d, r) };
+  };
+  const one = await next(1, "hello");
+  expect(one.out).toContain("resuming []");
+  expect(one.p).toContain("# Your persona");
+
+  const two = await next(2, "again");
+  expect(two.out).toContain(`resuming [s-${one.r.id}]`);
+  expect(two.p).not.toContain("# Your persona"); // a resumed session gets only the wake packet
+  expect(two.p).toContain("@pike again");
+
+  const three = await next(3, "please start fresh after this");
+  expect(three.out).toContain(`resuming [s-${two.r.id}]`);
+  const four = await next(4, "hello again");
+  expect(four.out).toContain("resuming []");
+  expect(four.p).toContain("# Your persona");
+
+  // A crash keeps the session: the next run picks up where the crashed one was.
+  const five = await next(5, "please crash");
+  expect(five.r.status).toBe("crashed");
+  d.db.run("UPDATE wakes SET due_at = ? WHERE agent = 'pike' AND status = 'pending'", [new Date().toISOString()]);
+  d.db.run("UPDATE messages SET body = 'edited by the test' WHERE body LIKE '%please crash%'");
+  const six = (await done(d, "pike", 6))[5]!;
+  expect(readFileSync(paths(d.dir).run("pike", six.id, "jsonl"), "utf8")).toContain(`resuming [s-${five.r.id}]`);
+}, 60_000);
+
+test("nothing wakes while paused or over the spend cap", async () => {
+  const d = await fake(`echo '{"usd": 1.7}'\n${ECHO}`, { extra: "usd_per_day = 2" });
+  await dz(d, ["pause"]);
+  says("zebroid", "@pike do X", d);
+  up(d);
+  await sleep(500);
+  expect(runs(d, "pike").length).toBe(0);
+  await dz(d, ["resume"]);
+  expect(await done(d, "pike")).toMatchObject([{ status: "ok", usd: 1.7 }]);
+
+  // $1.70 of $2 is past 80%: the log says so and the lead is woken.
+  const warn = await until(() => d.db.query("SELECT id FROM messages WHERE channel = 'log' AND body LIKE 'Spend is at $1.70%'").get() as { id: number } | null, "the 80% notice");
+  expect(d.db.query("SELECT agent FROM wakes WHERE source_msg = ?").all(warn.id)).toEqual([{ agent: "quagga" }]);
+  await done(d, "quagga");
+
+  // The lead's run took the day past $2. Now nothing wakes, agents can't write, and the human is told once.
+  says("zebroid", "@pike one more", d);
+  await sleep(500);
+  expect(runs(d, "pike").length).toBe(1);
+  expect((await dz(d, ["post", "x"], { as: "pike" })).err).toContain("out of budget");
+  expect((await dz(d, ["human", "still reachable"], { as: "pike" })).code).toBe(0);
+  expect(d.db.query("SELECT count(*) AS n FROM messages WHERE channel = 'human' AND body LIKE 'Today''s spend cap is reached%'").get()).toEqual({ n: 1 });
+}, 30_000);
+
+test("schedules: a schedule that came due many times during downtime fires once", async () => {
+  const d = await mk({ toml: `[dazzle]\nhuman = "kei"\n[defaults]\nharness = "command"\ncommand = "true"\n[lead]\nschedule = ["0 9 * * *", "0 18 * * *"]\n[[agent]]\npersona = "GOAL.md"\nschedule = ["*/5 * * * *"]\n` });
+  const f = appliedFormula(d.db);
+  const pending = () => d.db.query("SELECT agent FROM wakes WHERE reason = 'schedule' AND status = 'pending' ORDER BY agent").all();
+  const at = (s: string) => new Date(s);
+
+  fireSchedules(d.db, f, at("2026-12-24T08:00:00"), at("2026-12-24T08:04:00"));
+  expect(pending()).toEqual([]); // nothing due in those four minutes
+  fireSchedules(d.db, f, at("2026-12-24T08:04:00"), at("2026-12-24T08:05:00"));
+  expect(pending()).toEqual([{ agent: "grevy" }]);
+  fireSchedules(d.db, f, at("2026-12-21T08:05:00"), at("2026-12-24T08:06:00")); // three days down
+  expect(pending()).toEqual([{ agent: "grevy" }, { agent: "quagga" }]);
+});
+
+test("wait blocks until something arrives, and never returns the same thing twice", async () => {
+  const d = await mk({ agents: ["pike", "zebroid"] });
+  const ask = says("pike", "@zebroid which branch has the auth fix?", d);
+  const waiting = dz(d, ["wait", "--thread", String(ask.id), "--timeout", "20s", "--json"], { as: "pike" });
+  await sleep(400);
+  const answer = says("zebroid", "zebroid/auth", d, ask.id);
+  const got = await waiting;
+  expect(got.json()).toMatchObject([{ id: answer.id, body: "zebroid/auth", thread_id: ask.id }]);
+
+  // Already seen, so the next wait times out. A timeout is a clean exit with nothing.
+  const again = await dz(d, ["wait", "--thread", String(ask.id), "--timeout", "1s", "--json"], { as: "pike" });
+  expect(again.code).toBe(0);
+  expect(again.json()).toEqual([]);
+  // A reply that landed before the wait started is returned at once.
+  says("zebroid", "and it is rebased", d, ask.id);
+  expect((await dz(d, ["wait", "--thread", String(ask.id), "--timeout", "5s"], { as: "pike" })).out).toContain("and it is rebased");
+
+  // Plain wait returns mentions, and a fired timer too; --mention only messages.
+  d.db.run("INSERT INTO wakes (agent, reason, due_at) VALUES ('zebroid', 'timer', ?)", [new Date().toISOString()]);
+  const mention = await dz(d, ["wait", "--mention", "--timeout", "5s"], { as: "zebroid" });
+  expect(mention.out).toContain("@zebroid which branch has the auth fix?");
+  expect(mention.out).not.toContain("timer");
+  expect((await dz(d, ["wait", "--mention", "--timeout", "1s"], { as: "zebroid" })).out).toContain("Nothing arrived in 1s");
+  expect((await dz(d, ["wait", "--timeout", "5s"], { as: "zebroid" })).out).toContain("The timer you set fired.");
+  expect((await dz(d, ["wait", "--timeout", "1s", "--json"], { as: "zebroid" })).json()).toEqual([]);
+}, 30_000);
