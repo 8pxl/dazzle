@@ -195,12 +195,13 @@ export function archive(db: Database, who: Who, id: number, undo = false): Msg {
 }
 
 /** A message as text: a header line, then the body indented. */
-export function fmtMsg(m: Msg & { new?: boolean }): string {
+export function fmtMsg(m: Msg & { new?: boolean; why?: string }): string {
   const head = [`#${m.id} ${m.channel}`, m.author, fmtTime(m.created_at)];
   if (m.reply_to) head.push(`re #${m.reply_to}`);
   else if (m.state) head.push(m.state === "claimed" ? `claimed by ${m.claimed_by}` : m.state);
   if (m.replies !== undefined) head.push(`${m.replies} ${m.replies === 1 ? "reply" : "replies"}`);
   if (m.new) head.push("new");
+  if (m.why) head.push(m.why);
   return `${head.join(" · ")}\n${m.body.replace(/^/gm, "  ")}`;
 }
 

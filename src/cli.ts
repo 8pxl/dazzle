@@ -299,14 +299,16 @@ const COMMANDS: Record<string, Cmd> = {
         : 0;
       for (;;) {
         let ids: number[], other: { id: number; reason: string }[] = [];
+        const why = new Map<number, string>();
         if (thread) ids = (c.db.query("SELECT id FROM messages WHERE thread_id = ? AND id > ? AND author != ? ORDER BY id").all(thread.thread_id, seen, c.who.name) as { id: number }[]).map((r) => r.id);
         else {
           const due = c.db.query("SELECT id, reason, source_msg FROM wakes WHERE agent = ? AND status = 'pending' AND due_at <= ? ORDER BY id").all(me, new Date().toISOString()) as { id: number; reason: string; source_msg: number | null }[];
           ids = [...new Set(due.filter((w) => w.source_msg).map((w) => w.source_msg!))];
+          for (const w of due) if (w.source_msg) why.set(w.source_msg, w.reason === "mention" ? "mentions you" : w.reason === "reply" ? "a reply to you" : w.reason === "human" ? "from the human" : "a notice for you");
           if (!a.f.mention) other = due.filter((w) => !w.source_msg);
         }
         if (ids.length || other.length) {
-          const msgs = ids.map((id) => board.getMsg(c.db, id));
+          const msgs = ids.map((id) => ({ ...board.getMsg(c.db, id), why: why.get(id) }));
           board.markSeen(c.db, c.who, msgs, false);
           if (thread) board.setCursor(c.db, me, `thread:${thread.thread_id}`, ids.at(-1)!);
           for (const w of other) c.db.run("UPDATE wakes SET status = 'taken', run_id = ? WHERE id = ?", [c.who.run ?? null, w.id]);
