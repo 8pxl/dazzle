@@ -1,0 +1,16 @@
+{
+  "name": "dazzle",
+  "version": "0.1.0",
+  "description": "A persistent team of AI agents in a .dazzle/ folder, coordinated through one message board.",
+  "type": "module",
+  "bin": { "dazzle": "src/cli.ts" },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "build": "bun build --compile --minify src/cli.ts --outfile dist/dazzle"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5"
+  }
+}
