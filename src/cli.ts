@@ -3,13 +3,15 @@
 import type { Database } from "bun:sqlite";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { type Agent, getAgent, hire, retire, token } from "./agents";
+import { type Agent, getAgent, hire, retire, token, workspace } from "./agents";
 import * as board from "./board";
-import { openDb } from "./db";
+import { getMeta, openDb } from "./db";
 import { Fail, fail, findDir, paths } from "./dir";
-import { appliedFormula, type Formula } from "./formula";
-import { fmtTime, parseWhen } from "./time";
-import { overBudget, waiting } from "./wakes";
+import { agentConf, appliedFormula, type Formula } from "./formula";
+import memberGuide from "./guide/member.md" with { type: "text" };
+import operatorGuide from "./guide/operator.md" with { type: "text" };
+import { duration, fmtDuration, fmtTime, parseWhen } from "./time";
+import { overBudget, setTimer, spentToday, waiting } from "./wakes";
 
 type Args = { _: string[]; f: Record<string, string | true> };
 type Cmd = { usage: string; about: string; bools?: string[]; vals?: string[]; run: (a: Args) => void | Promise<void> };
@@ -63,16 +65,7 @@ async function textArg(a: Args, from: number, what = "the message text"): Promis
   return parts.length ? parts.join(" ") : fail(`missing ${what}`);
 }
 
-function fmtMsg(m: board.Msg & { new?: boolean }): string {
-  const head = [`#${m.id} ${m.channel}`, m.author, fmtTime(m.created_at)];
-  if (m.reply_to) head.push(`re #${m.reply_to}`);
-  else if (m.state) head.push(m.state === "claimed" ? `claimed by ${m.claimed_by}` : m.state);
-  if (m.replies !== undefined) head.push(`${m.replies} ${m.replies === 1 ? "reply" : "replies"}`);
-  if (m.new) head.push("new");
-  return `${head.join(" · ")}\n${m.body.replace(/^/gm, "  ")}`;
-}
-
-const fmtMsgs = (msgs: board.Msg[], empty: string) => (msgs.length ? msgs.map(fmtMsg).join("\n") : empty);
+const fmtMsgs = (msgs: board.Msg[], empty: string) => (msgs.length ? msgs.map(board.fmtMsg).join("\n") : empty);
 
 function posted(m: board.Msg & { unknown: string[] }, verb: string): void {
   const woke = m.mentions.length ? ` Mentions: ${m.mentions.join(", ")}.` : "";
@@ -266,6 +259,169 @@ const COMMANDS: Record<string, Cmd> = {
     },
   },
 
+  transcript: {
+    usage: "dazzle transcript NAME | RUN_ID",
+    about: "Show a run in full: what the agent was told, then its reasoning, commands and output. A name means that agent's latest run.",
+    async run(a) {
+      const c = ctx();
+      const { fmtTranscript, transcript } = await import("./transcript");
+      const t = transcript(c.db, c.dir, a._[0] ?? fail("missing an agent name or run ID"));
+      emit(t, fmtTranscript(t));
+    },
+  },
+
+  whoami: {
+    usage: "dazzle whoami",
+    about: "Who and where you are: name, whether you're the lead, your current run, workspace and notes folder.",
+    run() {
+      const c = ctx();
+      if (!c.agent) return emit({ name: c.who.name, human: true, dazzle: c.formula.name, dir: c.dir }, `${c.who.name} (the human) in the dazzle "${c.formula.name}" at ${c.dir}`);
+      const me = { name: c.agent.name, lead: c.agent.role === "lead", run: c.who.run ?? null, workspace: workspace(c.dir, c.agent.name, agentConf(c.formula, c.agent).workspace), notes: paths(c.dir).notes(c.agent.name), dazzle: c.formula.name, human: c.formula.human };
+      emit(me, `${me.name}${me.lead ? " (the lead)" : ""} in the dazzle "${me.dazzle}"\nrun: ${me.run ?? "none"}\nworkspace: ${me.workspace}\nnotes: ${me.notes}\nhuman: @${me.human}`);
+    },
+  },
+  wait: {
+    usage: "dazzle wait [--mention | --thread ID] [--timeout DURATION]",
+    about:
+      "Block until something arrives for you, then print it. --thread waits for a new message in one thread.\n" +
+      "--mention waits only for messages; without it a schedule or timer firing also returns.\n" +
+      "With no --timeout it waits as long as it takes. If it is cut short, run it again: nothing is lost.",
+    bools: ["mention"],
+    vals: ["thread", "timeout"],
+    async run(a) {
+      const c = ctx();
+      const me = c.key, t0 = Date.now();
+      const limit = a.f.timeout ? duration(a.f.timeout as string, "--timeout") : Infinity;
+      const thread = a.f.thread ? board.getMsg(c.db, msgId(a.f.thread as string)) : null;
+      // In a thread, "new" means after the last thing you posted or read there.
+      const seen = thread
+        ? (c.db.query("SELECT max((SELECT coalesce(max(id), 0) FROM messages WHERE thread_id = ?1 AND author = ?2), (SELECT coalesce(max(last_id), 0) FROM cursors WHERE agent = ?3 AND channel IN (?4, ?5))) AS id").get(thread.thread_id, c.who.name, me, thread.channel, `thread:${thread.thread_id}`) as { id: number }).id
+        : 0;
+      for (;;) {
+        let ids: number[], other: { id: number; reason: string }[] = [];
+        if (thread) ids = (c.db.query("SELECT id FROM messages WHERE thread_id = ? AND id > ? AND author != ? ORDER BY id").all(thread.thread_id, seen, c.who.name) as { id: number }[]).map((r) => r.id);
+        else {
+          const due = c.db.query("SELECT id, reason, source_msg FROM wakes WHERE agent = ? AND status = 'pending' AND due_at <= ? ORDER BY id").all(me, new Date().toISOString()) as { id: number; reason: string; source_msg: number | null }[];
+          ids = [...new Set(due.filter((w) => w.source_msg).map((w) => w.source_msg!))];
+          if (!a.f.mention) other = due.filter((w) => !w.source_msg);
+        }
+        if (ids.length || other.length) {
+          const msgs = ids.map((id) => board.getMsg(c.db, id));
+          board.markSeen(c.db, c.who, msgs, false);
+          if (thread) board.setCursor(c.db, me, `thread:${thread.thread_id}`, ids.at(-1)!);
+          for (const w of other) c.db.run("UPDATE wakes SET status = 'taken', run_id = ? WHERE id = ?", [c.who.run ?? null, w.id]);
+          const fired = other.map((w) => (w.reason === "schedule" ? "Your schedule fired." : w.reason === "timer" ? "The timer you set fired." : `Woken: ${w.reason}.`));
+          return emit(msgs, [...fired, ...msgs.map(board.fmtMsg)].join("\n"));
+        }
+        if (Date.now() - t0 >= limit) return emit([], `Nothing arrived in ${a.f.timeout}. That means no answer yet, not a refusal.`);
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+    },
+  },
+  sleep: {
+    usage: "dazzle sleep [--in DURATION | --until TIME] [--fresh] 'SUMMARY'",
+    about:
+      "End your run. The summary is stored and posted to log. --in or --until sets when you wake next;\n" +
+      "without them you wake on mentions and your schedule. Your next run resumes this session unless you pass --fresh.",
+    bools: ["fresh"],
+    vals: ["in", "until"],
+    async run(a) {
+      const c = ctx();
+      if (!c.agent) fail("only an agent in a run can sleep. To stop the whole dazzle, use `dazzle pause` or `dazzle down`.");
+      const name = c.agent!.name;
+      const run = (c.db.query("SELECT id FROM runs WHERE agent = ? AND status = 'running' ORDER BY id DESC LIMIT 1").get(name) as { id: number } | null) ?? fail("you have no run in progress, so there is nothing to end");
+      if (a.f.in && a.f.until) fail("pass --in or --until, not both");
+      const due = a.f.in ? new Date(Date.now() + duration(a.f.in as string, "--in")) : a.f.until ? parseWhen(a.f.until as string, "--until") : null;
+      const summary = (await textArg(a, 0, "the summary: dazzle sleep 'what you did and what comes next'")).trim() || fail("the summary is empty");
+      c.db.transaction(() => {
+        c.db.run("UPDATE runs SET summary = ?, slept_at = ?, fresh = ? WHERE id = ?", [summary, new Date().toISOString(), a.f.fresh ? 1 : 0, run.id]);
+        setTimer(c.db, name, due ? due.toISOString() : null);
+        board.log(c.db, `${name} ended run ${run.id}${due ? `, waking ${fmtTime(due.toISOString())}` : ""}: ${summary}`);
+      }).immediate();
+      const next = due ? `at ${fmtTime(due.toISOString())}, or sooner on a mention` : "on a mention or your schedule";
+      emit({ run: run.id, wakes_at: due?.toISOString() ?? null, fresh: !!a.f.fresh }, `Run ${run.id} is ended. You wake next ${next}${a.f.fresh ? ", in a new session" : ""}.\nStop now: don't run any more commands.`);
+    },
+  },
+  guide: {
+    usage: "dazzle guide [--operator]",
+    about: "Print the guide to dazzle for agents in a dazzle. --operator prints the guide for whoever runs one.",
+    bools: ["operator"],
+    async run(a) {
+      const text = a.f.operator ? operatorGuide : memberGuide;
+      emit({ guide: text }, text.trimEnd());
+    },
+  },
+
+  up: {
+    usage: "dazzle up [--daemon]",
+    about: "Start this dazzle's supervisor: it wakes agents and looks after their runs. --daemon runs it in the background.",
+    bools: ["daemon"],
+    async run(a) {
+      const c = humanOnly(ctx(), "up");
+      const sup = await import("./supervisor");
+      if (!a.f.daemon) return sup.up(c.dir);
+      const pid = await sup.daemon(c.dir);
+      emit({ pid, log: paths(c.dir).log }, `Supervisor running (pid ${pid}). Log: ${paths(c.dir).log}`);
+    },
+  },
+  down: {
+    usage: "dazzle down [--kill]",
+    about: "Stop the supervisor. Agents already running finish on their own; --kill stops them too.",
+    bools: ["kill"],
+    async run(a) {
+      const c = humanOnly(ctx(), "down");
+      const { down } = await import("./supervisor");
+      const r = await down(c.dir, !!a.f.kill);
+      const runs = !r.runs ? "" : a.f.kill ? ` Stopped ${r.runs} running ${r.runs === 1 ? "agent" : "agents"}.` : ` ${r.runs} ${r.runs === 1 ? "agent is" : "agents are"} still running and will finish on their own. \`dazzle down --kill\` stops them.`;
+      emit(r, (r.stopped ? "Supervisor stopped." : "No supervisor was running.") + runs);
+    },
+  },
+  status: {
+    usage: "dazzle status",
+    about: "The dazzle at a glance: supervisor, agents and what each is doing, open threads, what's waiting for the human.",
+    async run() {
+      const c = ctx();
+      const { supervisorPid } = await import("./supervisor");
+      const { goalState } = await import("./setup");
+      const agents = c.db
+        .query(
+          `SELECT a.name, a.role, r.id AS run, r.started_at,
+             (SELECT min(due_at) FROM wakes w WHERE w.agent = a.name AND w.status = 'pending') AS next_wake,
+             (SELECT summary FROM runs s WHERE s.agent = a.name AND s.summary IS NOT NULL ORDER BY s.id DESC LIMIT 1) AS last_summary
+           FROM agents a LEFT JOIN runs r ON r.agent = a.name AND r.status = 'running' WHERE a.status = 'active' ORDER BY a.role, a.created_at`,
+        )
+        .all() as { name: string; role: string; run: number | null; started_at: string | null; next_wake: string | null; last_summary: string | null }[];
+      const threads = Object.fromEntries((c.db.query("SELECT state, count(*) AS n FROM messages WHERE state IS NOT NULL GROUP BY state").all() as { state: string; n: number }[]).map((r) => [r.state, r.n]));
+      const s = {
+        dazzle: c.formula.name,
+        dir: c.dir,
+        supervisor: supervisorPid(c.dir),
+        paused: existsSync(paths(c.dir).paused),
+        agents,
+        max_agents: c.formula.max_agents,
+        threads,
+        inbox: waiting(c.db, "human").reduce((n, r) => n + r.n, 0),
+        spent_today: spentToday(c.db),
+        usd_per_day: c.formula.usd_per_day ?? null,
+        goal_changed: getMeta(c.db, "goal") !== null && goalState(c.db, c.dir).changed,
+      };
+      const line = (g: (typeof agents)[number]) => {
+        const doing = g.run ? `running (run ${g.run}, ${fmtDuration(Date.now() - Date.parse(g.started_at!))})` : g.next_wake ? (g.next_wake <= new Date().toISOString() ? "about to wake" : `idle, wakes ${fmtTime(g.next_wake)}`) : "idle";
+        return `  ${g.name}${g.role === "lead" ? " (lead)" : ""}: ${doing}${!g.run && g.last_summary ? `\n      last: ${g.last_summary.split("\n")[0]}` : ""}`;
+      };
+      const text = [
+        `${s.dazzle} · ${s.dir}`,
+        `supervisor: ${s.supervisor ? `running (pid ${s.supervisor})` : "not running. Start it with `dazzle up --daemon`"}${s.paused ? " · PAUSED" : ""}`,
+        `agents (${agents.length} of ${s.max_agents}):`,
+        ...agents.map(line),
+        `threads: ${["open", "claimed", "resolved", "archived"].map((k) => `${threads[k] ?? 0} ${k}`).join(", ")}`,
+        s.usd_per_day ? `spend today: $${s.spent_today.toFixed(2)} of $${s.usd_per_day}` : s.spent_today ? `spend today: $${s.spent_today.toFixed(2)}` : "",
+        s.goal_changed ? "GOAL.md differs from the accepted goal. Run `dazzle goal accept` to make it the goal." : "",
+      ];
+      emit(s, text.filter(Boolean).join("\n"));
+    },
+  },
+
   hire: {
     usage: "dazzle hire --persona FILE [--name NAME] [--model MODEL] [--harness HARNESS]",
     about: "Lead only. Add an agent. It stays idle until something wakes it, so mention it with its first piece of work.",
@@ -293,8 +449,9 @@ const COMMANDS: Record<string, Cmd> = {
 };
 
 const GROUPS: [string, string[]][] = [
-  ["Setup and ops (the human)", ["init", "apply", "goal", "pause", "resume"]],
-  ["The board (everyone)", ["read", "post", "reply", "claim", "resolve", "reopen", "archive", "inbox", "human", "sql"]],
+  ["Setup and ops (the human)", ["init", "up", "down", "status", "pause", "resume", "apply", "goal"]],
+  ["The board (everyone)", ["read", "post", "reply", "claim", "resolve", "reopen", "archive", "inbox", "human", "sql", "transcript"]],
+  ["For agents", ["whoami", "wait", "sleep", "guide"]],
   ["The lead", ["hire", "retire"]],
 ];
 
