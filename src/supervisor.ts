@@ -1,0 +1,301 @@
+// The supervisor: one small loop per dazzle. Each tick it reaps finished runs, fires schedules,
+// and starts a run for every idle agent with a reason to wake. Runs are detached processes whose
+// output and exit code land in files, so the supervisor can die and come back without losing any.
+import { Database } from "bun:sqlite";
+import { spawn } from "node:child_process";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { ADAPTERS } from "./adapters";
+import { type Agent, getAgent, killGroup, token, workspace } from "./agents";
+import { log, notice, team } from "./board";
+import { nextFire } from "./cron";
+import { getMeta, openDb, setMeta } from "./db";
+import { fail, paths, selfArgv, shq, writeAtomic } from "./dir";
+import { agentConf, appliedFormula, type Formula } from "./formula";
+import { buildPrompt, type Wake } from "./prompt";
+import { acceptGoal, goalState } from "./setup";
+import { now } from "./time";
+import type { Run } from "./transcript";
+import { enqueue, spentToday } from "./wakes";
+
+const TICK_MS = Number(process.env.DAZZLE_TICK_MS) || 2000;
+/** How long a run may keep going after `dazzle sleep` before it is stopped. */
+const GRACE_MS = Number(process.env.DAZZLE_GRACE_MS) || 30_000;
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Is a supervisor running for this dazzle? The lock is an exclusive SQLite transaction it holds for life. */
+export function lockHeld(dir: string): boolean {
+  const p = paths(dir).lock;
+  if (!existsSync(p)) return false;
+  const lock = new Database(p);
+  try {
+    lock.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE; ROLLBACK");
+    return false;
+  } catch {
+    return true;
+  } finally {
+    lock.close();
+  }
+}
+
+export const supervisorPid = (dir: string): number | null => (lockHeld(dir) && existsSync(paths(dir).pid) ? Number(readFileSync(paths(dir).pid, "utf8")) : null);
+
+/** Schedule wakes due between two moments. A schedule that fired many times while we were down fires once. */
+export function fireSchedules(db: Database, f: Formula, from: Date, to: Date): void {
+  for (const a of db.query("SELECT * FROM agents WHERE status = 'active'").all() as Agent[]) {
+    const due = agentConf(f, a).schedule.some((expr) => nextFire(expr, from) <= to);
+    if (due && !db.query("SELECT 1 FROM wakes WHERE agent = ? AND reason = 'schedule' AND status = 'pending'").get(a.name)) enqueue(db, a.name, "schedule");
+  }
+}
+
+export class Supervisor {
+  db: Database;
+  f!: Formula;
+  private p: ReturnType<typeof paths>;
+  private offsets = new Map<number, number>(); // how far into each run's output we've read
+  private minute = "";
+
+  constructor(private dir: string) {
+    this.p = paths(dir);
+    this.db = openDb(this.p.db);
+  }
+
+  say(line: string): void {
+    const text = `${now()} ${line}\n`;
+    appendFileSync(this.p.log, text);
+    if (process.stdout.isTTY) process.stdout.write(text);
+  }
+
+  boot(): void {
+    // The goal of record is first set here: nothing has run yet, so GOAL.md is the human's own.
+    if (getMeta(this.db, "goal") === null) acceptGoal(this.db, this.dir, appliedFormula(this.db).human);
+    // Agents call `dazzle`; make sure that resolves to this same build.
+    writeAtomic(join(this.p.bin, "dazzle"), `#!/bin/sh\nexec ${selfArgv().map(shq).join(" ")} "$@"\n`, 0o755);
+    // Re-adopt runs from before a restart. A recorded pid that now belongs to something else is not ours.
+    for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running' AND pid IS NOT NULL").all() as Run[]) {
+      if (!alive(r.pid!)) continue;
+      const cmd = Bun.spawnSync(["ps", "-ww", "-o", "command=", "-p", String(r.pid)]).stdout.toString();
+      if (cmd.includes(this.p.run(r.agent, r.id, "jsonl"))) this.say(`adopted run ${r.id} (${r.agent}, pid ${r.pid})`);
+      else this.db.run("UPDATE runs SET pid = NULL WHERE id = ?", [r.id]);
+    }
+  }
+
+  tick(): void {
+    this.f = appliedFormula(this.db);
+    this.reap();
+    const minute = now().slice(0, 16);
+    if (minute !== this.minute) {
+      this.minute = minute;
+      this.everyMinute();
+    }
+    if (existsSync(this.p.paused) || this.overBudget()) return;
+    const due = this.db
+      .query(
+        `SELECT DISTINCT w.agent FROM wakes w JOIN agents a ON a.name = w.agent AND a.status = 'active'
+         WHERE w.status = 'pending' AND w.due_at <= ? AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.agent = w.agent AND r.status = 'running')`,
+      )
+      .all(now()) as { agent: string }[];
+    for (const { agent } of due) this.start(getAgent(this.db, agent)!);
+  }
+
+  /** The optional daily spend cap. At 80% the lead is told; at 100% nothing wakes and the human is told. */
+  private overBudget(): boolean {
+    const cap = this.f.usd_per_day;
+    if (cap === undefined) return false;
+    const db = this.db, spent = spentToday(db), today = new Date().toLocaleDateString("sv");
+    if (spent >= cap && getMeta(db, "spend_stop") !== today) {
+      notice(db, "human", `Today's spend cap is reached: $${spent.toFixed(2)} of $${cap}. Nothing wakes until tomorrow, unless you raise usd_per_day and run \`dazzle apply\`.`);
+      setMeta(db, "spend_stop", today);
+    } else if (spent >= 0.8 * cap && spent < cap && getMeta(db, "spend_warn") !== today) {
+      const lead = team(db).lead;
+      log(db, `Spend is at $${spent.toFixed(2)} of today's $${cap} cap. At the cap, nothing wakes until tomorrow.`, lead ? [lead] : []);
+      setMeta(db, "spend_warn", today);
+    }
+    return spent >= cap;
+  }
+
+  /** Read new output from a run's file: the session id to resume later, and what it cost. */
+  private ingest(r: Run): void {
+    const file = this.p.run(r.agent, r.id, "jsonl");
+    if (!existsSync(file)) return;
+    const from = this.offsets.get(r.id) ?? 0, size = statSync(file).size;
+    if (size <= from) return;
+    const buf = Buffer.alloc(size - from);
+    const fd = openSync(file, "r");
+    readSync(fd, buf, 0, buf.length, from);
+    closeSync(fd);
+    const end = buf.lastIndexOf(10); // only whole lines; the rest is read next time
+    if (end < 0) return;
+    this.offsets.set(r.id, from + end + 1);
+    const parse = (ADAPTERS[r.harness] ?? ADAPTERS.command!).parse;
+    for (const line of buf.subarray(0, end).toString().split("\n")) {
+      const e = parse(line);
+      if (!e) continue;
+      if (e.sessionId) this.db.run("UPDATE runs SET session_id = ? WHERE id = ?", [e.sessionId, r.id]);
+      if (e.usd !== undefined || e.tokens !== undefined) this.db.run("UPDATE runs SET usd = coalesce(?, usd), tokens = coalesce(?, tokens) WHERE id = ?", [e.usd ?? null, e.tokens ?? null, r.id]);
+    }
+  }
+
+  private reap(): void {
+    for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running'").all() as Run[]) {
+      this.ingest(r);
+      const exitFile = this.p.run(r.agent, r.id, "exit");
+      if (r.pid && !existsSync(exitFile) && alive(r.pid)) {
+        if (!r.slept_at || Date.now() - Date.parse(r.slept_at) < GRACE_MS) continue;
+        killGroup(r.pid); // it said goodbye a while ago and is still here
+      }
+      const code = existsSync(exitFile) ? Number(readFileSync(exitFile, "utf8")) : null;
+      this.offsets.delete(r.id);
+      // A run that said goodbye with `dazzle sleep` ended well however its process exited.
+      if (r.slept_at || code === 0) {
+        this.db.run("UPDATE runs SET status = 'ok', ended_at = ?, exit_code = ? WHERE id = ? AND status = 'running'", [now(), code, r.id]);
+        this.say(`run ${r.id} (${r.agent}) ended`);
+        continue;
+      }
+      this.db.transaction(() => {
+        this.db.run("UPDATE runs SET status = 'crashed', ended_at = ?, exit_code = ? WHERE id = ?", [now(), code, r.id]);
+        // Nothing the run was woken for is lost: its wakes go back in the queue, after a growing pause.
+        const recent = this.db.query("SELECT status FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 8").all(r.agent) as { status: string }[];
+        const streak = recent.findIndex((x) => x.status !== "crashed");
+        const n = streak < 0 ? recent.length : streak;
+        const retryAt = new Date(Date.now() + Math.min(15_000 * 2 ** (n - 1), 15 * 60_000)).toISOString();
+        this.db.run("UPDATE wakes SET status = 'pending', run_id = NULL, due_at = ? WHERE run_id = ? AND status = 'taken'", [retryAt, r.id]);
+        const lead = team(this.db).lead;
+        const why = code === null ? "its process was killed" : `exit code ${code}`;
+        log(this.db, `${r.agent}'s run ${r.id} crashed (${why}). What woke it is queued again. See: dazzle transcript ${r.id}`, n === 1 && lead && lead !== r.agent ? [lead] : []);
+      }).immediate();
+      this.say(`run ${r.id} (${r.agent}) crashed`);
+    }
+  }
+
+  private start(a: Agent): void {
+    const conf = agentConf(this.f, a);
+    const adapter = ADAPTERS[conf.harness]!;
+    // Stay alive by default: resume the last session unless the agent asked for a fresh one, or the
+    // last run never got a session (a failed resume lands here, and so falls back to a fresh start).
+    const last = this.db.query("SELECT session_id, fresh, harness FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 1").get(a.name) as Pick<Run, "session_id" | "fresh" | "harness"> | null;
+    const sessionId = last && !last.fresh && last.harness === conf.harness ? (last.session_id ?? undefined) : undefined;
+
+    const { id, wakes } = this.db
+      .transaction(() => {
+        const id = Number(this.db.run("INSERT INTO runs (agent, harness, started_at) VALUES (?, ?, ?)", [a.name, conf.harness, now()]).lastInsertRowid);
+        this.db.run("UPDATE wakes SET status = 'taken', run_id = ? WHERE agent = ? AND status = 'pending' AND due_at <= ?", [id, a.name, now()]);
+        return { id, wakes: this.db.query("SELECT id, reason, source_msg FROM wakes WHERE run_id = ?").all(id) as Wake[] };
+      })
+      .immediate();
+
+    try {
+      const cwd = workspace(this.dir, a.name, conf.workspace, true);
+      const file = (ext: string) => this.p.run(a.name, id, ext);
+      writeAtomic(file("prompt"), buildPrompt(this.db, this.dir, this.f, a, { runId: id, resumed: !!sessionId, cwd, wakes }));
+      const cmd = adapter.command({ promptFile: file("prompt"), sessionId, model: conf.model, effort: conf.effort, permissionMode: conf.permission_mode, command: conf.command });
+      const env: Record<string, string> = {};
+      for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !adapter.strip?.test(k)) env[k] = v;
+      Object.assign(env, adapter.env, {
+        DAZZLE_DIR: this.dir,
+        DAZZLE_AGENT: a.name,
+        DAZZLE_TOKEN: token(this.dir, a.name),
+        DAZZLE_RUN: String(id),
+        PATH: `${this.p.bin}:${process.env.PATH ?? ""}`,
+      });
+      // Detached, in its own process group, with the exit code written to a file: the run
+      // outlives this supervisor, and whichever supervisor is around later can tell how it ended.
+      const child = spawn("/bin/sh", ["-c", `${cmd} > ${shq(file("jsonl"))} 2>&1; echo $? > ${shq(file("exit"))}`], { cwd, env, detached: true, stdio: "ignore" });
+      child.on("error", (e) => this.say(`run ${id} (${a.name}) failed to start: ${e.message}`));
+      child.unref();
+      this.db.run("UPDATE runs SET pid = ? WHERE id = ?", [child.pid ?? null, id]);
+      this.say(`run ${id} (${a.name}) started${sessionId ? ", resuming its session" : ""}: ${wakes.map((w) => w.reason).join(", ")}`);
+    } catch (e) {
+      // Leave the row running with no pid: the next tick reaps it as a crash and requeues its wakes.
+      this.say(`run ${id} (${a.name}) failed to start: ${(e as Error).message}`);
+      writeAtomic(this.p.run(a.name, id, "jsonl"), `dazzle could not start this run: ${(e as Error).message}\n`);
+    }
+  }
+
+  private everyMinute(): void {
+    const db = this.db, f = this.f, today = new Date().toLocaleDateString("sv");
+
+    const last = getMeta(db, "cron_at");
+    if (last) fireSchedules(db, f, new Date(last), new Date());
+    setMeta(db, "cron_at", now());
+
+    // An edited GOAL.md changes nothing until the human accepts it. Tell them once per edit.
+    const g = goalState(db, this.dir);
+    if (g.changed && getMeta(db, "goal_noticed") !== g.file) {
+      notice(db, "human", "GOAL.md has changed. The team keeps working toward the goal you last accepted until you run `dazzle goal accept`.");
+      setMeta(db, "goal_noticed", g.file);
+    }
+
+    // One snapshot a day, the last seven kept.
+    const backup = join(this.p.backups, `board-${today}.db`);
+    if (!existsSync(backup)) {
+      mkdirSync(this.p.backups, { recursive: true });
+      db.run("VACUUM INTO ?", [backup]);
+      for (const old of readdirSync(this.p.backups).filter((n) => /^board-.*\.db$/.test(n)).sort().slice(0, -7)) rmSync(join(this.p.backups, old));
+    }
+  }
+}
+
+/** Run the supervisor in the foreground until it is told to stop. */
+export async function up(dir: string): Promise<void> {
+  const p = paths(dir);
+  mkdirSync(p.supervisor, { recursive: true });
+  const lock = new Database(p.lock);
+  try {
+    lock.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE");
+  } catch {
+    fail(`a supervisor is already running for this dazzle${existsSync(p.pid) ? ` (pid ${readFileSync(p.pid, "utf8")})` : ""}`);
+  }
+  writeAtomic(p.pid, String(process.pid));
+  const s = new Supervisor(dir);
+  let stop = false;
+  for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => (stop = true));
+  s.boot();
+  s.say(`supervisor up (pid ${process.pid})`);
+  while (!stop) {
+    try {
+      s.tick();
+    } catch (e) {
+      s.say(`tick failed: ${(e as Error).message}`);
+    }
+    await new Promise((r) => setTimeout(r, TICK_MS));
+  }
+  s.say("supervisor down");
+  rmSync(p.pid, { force: true });
+  lock.close();
+}
+
+/** Start the supervisor in the background and return once it holds the lock. */
+export async function daemon(dir: string): Promise<number> {
+  if (lockHeld(dir)) fail(`a supervisor is already running for this dazzle (pid ${supervisorPid(dir)})`);
+  const child = spawn(selfArgv()[0]!, [...selfArgv().slice(1), "up"], { env: { ...process.env, DAZZLE_DIR: dir }, detached: true, stdio: "ignore" });
+  child.unref();
+  for (let i = 0; i < 100 && !lockHeld(dir); i++) await new Promise((r) => setTimeout(r, 50));
+  return lockHeld(dir) ? child.pid! : fail(`the supervisor didn't start. See ${paths(dir).log}`);
+}
+
+/** Stop the supervisor. Runs keep going unless `kill` is set. */
+export async function down(dir: string, kill: boolean): Promise<{ stopped: boolean; runs: number }> {
+  const pid = supervisorPid(dir);
+  if (pid) process.kill(pid, "SIGTERM");
+  for (let i = 0; i < 200 && lockHeld(dir); i++) await new Promise((r) => setTimeout(r, 50));
+  if (lockHeld(dir)) fail(`the supervisor (pid ${pid}) didn't stop`);
+  const db = openDb(paths(dir).db);
+  const runs = db.query("SELECT id, pid FROM runs WHERE status = 'running'").all() as { id: number; pid: number | null }[];
+  if (kill) {
+    for (const r of runs) if (r.pid) killGroup(r.pid);
+    db.run("UPDATE runs SET status = 'killed', ended_at = ? WHERE status = 'running'", [now()]);
+    // What those runs were woken for goes back in the queue for the next `dazzle up`.
+    db.run(`UPDATE wakes SET status = 'pending', run_id = NULL WHERE status = 'taken' AND run_id IN (${runs.map((r) => r.id).join(",") || "NULL"})`);
+  }
+  db.close();
+  return { stopped: !!pid, runs: runs.length };
+}
