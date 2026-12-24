@@ -1,0 +1,214 @@
+// Setup and upkeep: templates, shared formulas, the registry, service files, doctor, export, skills, backups.
+import { Database } from "bun:sqlite";
+import { afterAll, afterEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as board from "../src/board";
+import { paths } from "../src/dir";
+import { appliedFormula } from "../src/formula";
+import { service } from "../src/service";
+import { TEMPLATES } from "../src/templates";
+import { CLI, cleanup, type Dazzle, dz, fake, mk, stopSupervisors, until, up } from "./helpers";
+
+afterEach(stopSupervisors);
+afterAll(cleanup);
+
+const scratch: string[] = [];
+afterAll(() => scratch.forEach((d) => rmSync(d, { recursive: true, force: true })));
+const tmp = () => (scratch.push(mkdtempSync(join(tmpdir(), "dazzle-ops-"))), scratch.at(-1)!);
+
+/** Run the CLI in a folder that isn't a dazzle yet. */
+async function cli(cwd: string, args: string[], env: Record<string, string> = {}) {
+  const proc = Bun.spawn(["bun", CLI, ...args], { cwd, env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" });
+  const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  return { out, err, code };
+}
+const agents = (dir: string) => {
+  const db = new Database(join(dir, ".dazzle", "state", "board.db"), { readonly: true });
+  const rows = db.query("SELECT name, role, persona_path FROM agents ORDER BY created_at, rowid").all() as { name: string; role: string; persona_path: string | null }[];
+  const f = appliedFormula(db);
+  db.close();
+  return { rows, f };
+};
+
+test("every built-in template makes a working dazzle with the git rules pinned", async () => {
+  const expected: Record<string, string[]> = {
+    blank: ["lead"],
+    "software-team": ["lead", "personas/builder.md", "personas/builder.md", "personas/reviewer.md"],
+    research: ["lead", "personas/researcher.md", "personas/researcher.md", "personas/skeptic.md"],
+    "personal-ops": ["lead"],
+  };
+  expect(Object.keys(TEMPLATES).sort()).toEqual(Object.keys(expected).sort());
+  for (const [name, team] of Object.entries(expected)) {
+    const root = tmp();
+    const r = await cli(root, ["init", "--template", name]);
+    if (r.code !== 0) throw new Error(`init --template ${name} failed: ${r.err}`);
+    const { rows, f } = agents(root);
+    expect(rows.map((a) => (a.role === "lead" ? "lead" : a.persona_path))).toEqual(team);
+    expect(rows[0]!.name).toBe("quagga"); // the lead gets the first name in the pool
+    expect(f.human).toBe("kei"); // from $USER
+    expect(f.rules.join("\n")).toContain("Use semantic commits");
+    expect(f.rules.join("\n")).toContain("Never add AI attribution");
+    for (const a of rows) expect(readFileSync(join(root, ".dazzle", "state", "agents", a.name, "persona.md"), "utf8").length).toBeGreaterThan(40);
+    expect(readFileSync(join(root, ".dazzle", ".gitignore"), "utf8")).toContain("state/");
+    expect((await cli(root, ["init"])).err).toContain("already exists");
+  }
+}, 60_000);
+
+test("init --from a shared formula brings its personas, and a failed init leaves nothing behind", async () => {
+  const shared = tmp();
+  mkdirSync(join(shared, "personas"));
+  writeFileSync(join(shared, "team.toml"), `[dazzle]\nname = "shared"\nhuman = "ada"\n[[agent]]\npersona = "personas/scout.md"\n[[rule]]\ntext = "Be kind."\n`);
+  writeFileSync(join(shared, "personas", "scout.md"), "You scout.\n");
+  writeFileSync(join(shared, "GOAL.md"), "Map the territory.\n");
+
+  const root = tmp();
+  expect((await cli(root, ["init", "--from", join(shared, "team.toml")])).code).toBe(0);
+  expect(agents(root).rows.map((a) => a.persona_path)).toEqual([null, "personas/scout.md"]);
+  expect(readFileSync(join(root, ".dazzle", "GOAL.md"), "utf8")).toBe("Map the territory.\n");
+  expect(readFileSync(join(root, ".dazzle", "personas", "scout.md"), "utf8")).toBe("You scout.\n");
+
+  rmSync(join(shared, "personas", "scout.md"));
+  for (const args of [["init", "--from", join(shared, "team.toml")], ["init", "--template", "nope"], ["init", "--from", join(shared, "missing.toml")]]) {
+    const empty = tmp();
+    expect((await cli(empty, args)).code).toBe(1);
+    expect(readdirSync(empty)).toEqual([]);
+  }
+}, 60_000);
+
+test("the registry lists this machine's dazzles and forgets deleted ones", async () => {
+  const config = tmp(), a = tmp(), b = tmp();
+  const env = { XDG_CONFIG_HOME: config };
+  expect((await cli(a, ["ls"], env)).out).toContain("No dazzles yet");
+  await cli(a, ["init"], env);
+  await cli(b, ["init", "--template", "software-team"], env);
+  const ls = await cli(tmp(), ["ls"], env); // from anywhere
+  expect(ls.out).toContain(`· down · 1 agent, 0 running · ${join(a, ".dazzle")}`);
+  expect(ls.out).toContain(`· down · 4 agents, 0 running · ${join(b, ".dazzle")}`);
+  rmSync(join(a, ".dazzle"), { recursive: true });
+  expect((await cli(b, ["ls"], env)).out.trim().split("\n").length).toBe(1);
+  expect(readFileSync(join(config, "dazzle", "registry"), "utf8")).toBe(`${join(b, ".dazzle")}\n`);
+}, 60_000);
+
+test("service files: a launchd plist on macOS, a systemd unit on Linux", () => {
+  const o = { argv: ["/opt/R&D tools/dazzle"], path: "/usr/bin:/bin", home: "/Users/kei" };
+  const mac = service("/Users/kei/work/launch & co/.dazzle", "Launch & Co", "darwin", o);
+  expect(mac.label).toMatch(/^dev\.dazzle\.launch-co-[0-9a-f]{6}$/);
+  expect(mac.file).toBe(`/Users/kei/Library/LaunchAgents/${mac.label}.plist`);
+  expect(mac.content).toStartWith('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist');
+  expect(mac.content).toContain(`<key>Label</key><string>${mac.label}</string>`);
+  expect(mac.content).toContain("<array><string>/opt/R&amp;D tools/dazzle</string><string>up</string></array>");
+  expect(mac.content).toContain("<key>DAZZLE_DIR</key><string>/Users/kei/work/launch &amp; co/.dazzle</string>");
+  expect(mac.content).toContain("<key>PATH</key><string>/usr/bin:/bin</string>");
+  expect(mac.content).toContain("<key>WorkingDirectory</key><string>/Users/kei/work/launch &amp; co</string>");
+  for (const key of ["RunAtLoad", "KeepAlive", "AbandonProcessGroup"]) expect(mac.content).toContain(`<key>${key}</key><true/>`);
+  expect(mac.content).toContain("<key>StandardOutPath</key><string>/Users/kei/work/launch &amp; co/.dazzle/state/supervisor/supervisor.log</string>");
+  expect(mac.content.match(/<[a-z]+(?: [^>]*)?>/g)!.length).toBe(mac.content.match(/<\/[a-z]+>/g)!.length); // every tag closed
+  // launchd can't run here, but a real plist parser can read the file back.
+  if (Bun.which("python3")) {
+    const py = Bun.spawnSync(["python3", "-c", "import plistlib,sys,json; print(json.dumps(plistlib.loads(sys.stdin.buffer.read())))"], { stdin: Buffer.from(mac.content) });
+    expect(JSON.parse(py.stdout.toString())).toEqual({
+      Label: mac.label,
+      ProgramArguments: ["/opt/R&D tools/dazzle", "up"],
+      EnvironmentVariables: { DAZZLE_DIR: "/Users/kei/work/launch & co/.dazzle", PATH: "/usr/bin:/bin" },
+      WorkingDirectory: "/Users/kei/work/launch & co",
+      RunAtLoad: true,
+      KeepAlive: true,
+      AbandonProcessGroup: true,
+      StandardOutPath: "/Users/kei/work/launch & co/.dazzle/state/supervisor/supervisor.log",
+      StandardErrorPath: "/Users/kei/work/launch & co/.dazzle/state/supervisor/supervisor.log",
+    });
+  }
+
+  const linux = service('/home/kei/50% "done"/.dazzle', "launch", "linux", { ...o, argv: ["/usr/local/bin/bun", "/src/my cli.ts"], home: "/home/kei" });
+  expect(linux.label).toMatch(/^dazzle-launch-[0-9a-f]{6}\.service$/);
+  expect(linux.file).toBe(join(process.env.XDG_CONFIG_HOME!, "systemd", "user", linux.label));
+  expect(linux.content).toContain('ExecStart="/usr/local/bin/bun" "/src/my cli.ts" "up"\n');
+  expect(linux.content).toContain('Environment="DAZZLE_DIR=/home/kei/50%% \\"done\\"/.dazzle"\n');
+  expect(linux.content).toContain("KillMode=process\n"); // stopping the service must not kill running agents
+  expect(linux.content).toContain("Restart=always\n");
+  expect(linux.content).toContain("WantedBy=default.target\n");
+
+  // Two dazzles with the same name in different folders get different services.
+  expect(service("/a/.dazzle", "launch", "linux", o).label).not.toBe(service("/b/.dazzle", "launch", "linux", o).label);
+});
+
+test("doctor reports what is wrong and exits non-zero only for real problems", async () => {
+  const d = await fake("true");
+  const check = async () => Object.fromEntries(((await dz(d, ["doctor", "--json"])).json() as { check: string; level: string; detail: string }[]).map((c) => [c.check, c]));
+  let c = await check();
+  expect(c.supervisor).toMatchObject({ level: "warn" });
+  expect(c.schema).toMatchObject({ level: "ok", detail: "version 1" });
+  expect(c.service).toMatchObject({ level: "ok" });
+  expect(c["harness sh"]).toMatchObject({ level: "ok" });
+  expect(c.formula).toMatchObject({ level: "ok" });
+  expect(c.goal!.detail).toContain("not set yet");
+  expect(c.disk!.detail).toMatch(/state\/ uses [\d.]+ MB; \d+ MB free/);
+  expect((await dz(d, ["doctor"])).code).toBe(0); // warnings only
+
+  // An unapplied edit, a run whose process is gone, and a harness that isn't installed.
+  writeFileSync(paths(d.dir).formula, readFileSync(paths(d.dir).formula, "utf8").replace(/command = ".*"/, 'command = "no-such-harness --go"'));
+  expect((await check()).formula!.detail).toContain("aren't applied");
+  await dz(d, ["apply"]);
+  d.db.run("INSERT INTO runs (agent, harness, pid, started_at) VALUES ('pike', 'command', 2147483600, ?)", [new Date().toISOString()]);
+  c = await check();
+  expect(c.runs).toMatchObject({ level: "warn" });
+  expect(c.runs!.detail).toContain("pike run 1");
+  expect(c["harness no-such-harness"]).toMatchObject({ level: "fail" });
+  expect(c["harness no-such-harness"]!.detail).toContain("quagga, pike, zebroid need it");
+  const text = await dz(d, ["doctor"]);
+  expect(text.code).toBe(1);
+  expect(text.out).toContain("FAIL  harness no-such-harness");
+}, 60_000);
+
+test("export gives the whole board as JSON or Markdown", async () => {
+  const d = await mk({ agents: ["pike"] });
+  const root = board.post(d.db, { name: "kei", human: true }, { channel: "work", body: "Migrate the settings page" });
+  board.post(d.db, { name: "pike", human: false }, { replyTo: root.id, body: "on it\n\n```sh\nmake migrate\n```" });
+  board.claim(d.db, { name: "pike", human: false }, root.id);
+
+  const j = (await dz(d, ["export"])).json();
+  expect(j.agents.map((a: any) => a.name)).toEqual(["quagga", "pike"]);
+  expect(j.messages.find((m: any) => m.id === root.id)).toMatchObject({ channel: "work", author: "kei", state: "claimed", claimed_by: "pike", mentions: [] });
+  expect(j.messages.some((m: any) => m.channel === "log" && m.body.includes("pike claimed"))).toBe(true);
+  expect(JSON.stringify(j)).not.toContain("DAZZLE_TOKEN");
+
+  const md = (await dz(d, ["export", "--md"])).out;
+  expect(md).toContain(`## work\n\n**kei** · #${root.id} ·`);
+  expect(md).toContain("(claimed by pike)\n\nMigrate the settings page");
+  expect(md).toContain("> on it\n> \n> ```sh\n> make migrate\n> ```");
+  expect(md.indexOf("## work")).toBeLessThan(md.indexOf("## log")); // the log comes last
+}, 30_000);
+
+test("skill setup installs a stub that points at the guide, and remove deletes it", async () => {
+  const home = tmp();
+  const env = { HOME: home };
+  const file = join(home, ".claude", "skills", "dazzle", "SKILL.md");
+  expect((await cli(home, ["skill", "setup"], env)).out).toContain(file);
+  const stub = readFileSync(file, "utf8");
+  expect(stub).toStartWith("---\nname: dazzle\ndescription: ");
+  expect(stub).toContain("dazzle guide --operator");
+  expect((await cli(home, ["skill", "setup", "--harness", "codex"], env)).out).toContain(join(home, ".codex", "skills", "dazzle", "SKILL.md"));
+  expect((await cli(home, ["skill", "remove"], env)).out).toContain("Removed");
+  expect(existsSync(join(home, ".claude", "skills", "dazzle"))).toBe(false);
+  expect((await cli(home, ["skill", "remove"], env)).out).toContain("wasn't installed");
+  expect((await cli(home, ["skill", "setup", "--harness", "vim"], env)).err).toContain("no skill folder is known");
+  // The operator guide it points at exists and covers running a dazzle.
+  expect((await cli(home, ["guide", "--operator"], env)).out).toContain("dazzle up --daemon");
+}, 30_000);
+
+test("the supervisor snapshots the board daily and keeps the last seven", async () => {
+  const d: Dazzle = await fake("true");
+  board.post(d.db, { name: "kei", human: true }, { body: "keep this safe" });
+  const dir = paths(d.dir).backups;
+  mkdirSync(dir, { recursive: true });
+  for (let day = 1; day <= 9; day++) writeFileSync(join(dir, `board-2026-01-0${day}.db`), "old");
+  up(d);
+  const today = `board-${new Date().toLocaleDateString("sv")}.db`;
+  await until(() => existsSync(join(dir, today)) && readdirSync(dir).length === 7, "the backup and the pruning");
+  expect(readdirSync(dir).sort()).toEqual(["board-2026-01-04.db", "board-2026-01-05.db", "board-2026-01-06.db", "board-2026-01-07.db", "board-2026-01-08.db", "board-2026-01-09.db", today]);
+  const snap = new Database(join(dir, today), { readonly: true });
+  expect(snap.query("SELECT body FROM messages WHERE author = 'kei'").get()).toEqual({ body: "keep this safe" });
+  snap.close();
+}, 30_000);
