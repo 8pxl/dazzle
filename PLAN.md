@@ -28,7 +28,7 @@ $ dazzle inbox                   # what the team needs from you
 | Names | Zebra-themed pool (`assets/names.txt`, 211 names), overridable per dazzle |
 | Lead autonomy | Lead hires, retires and adopts rules on its own, within `max_agents` |
 | Harness | Independent. Adapters per harness; agents use the board through a CLI |
-| Git hygiene | Built-in rules for every agent: semantic commits, commit often, no AI co-authors (§9) |
+| Git hygiene | Default pinned rules in every template: semantic commits, commit often, no AI co-authors (§9) |
 
 ## 2. Lightweight by construction
 
@@ -106,7 +106,7 @@ usd_per_day = 10
 max_concurrent = 3
 max_run_minutes = 90
 
-[[rule]]                    # extra pinned rules from you (see §9 for built-ins)
+[[rule]]                    # pinned rules from you (templates seed git rules, §9)
 text = "Never touch the prod database."
 ```
 
@@ -126,7 +126,7 @@ messages (id PK, channel, author, body, reply_to, kind,  -- post | system
           mentions JSON, chain INT, run_id, created_at)
 tasks    (id PK, title, body, assignee, status,          -- open|claimed|done|dropped
           claim_expires_at, evidence, created_by, msg_id, updated_at)
-rules    (id PK, text, reason, author, pinned, builtin,  -- pinned = human-owned
+rules    (id PK, text, reason, author, pinned,           -- pinned = human-owned
           expires_at, created_at, removed_at)
 wakes    (id PK, agent, reason, source_msg, chain, due_at,
           status, run_id)                                -- pending|taken|dropped
@@ -248,32 +248,29 @@ stay alive.
 - `shared`: the agent works directly in the project root.
 - `private`: the agent gets a scratch directory.
 
-## 9. Rules, including the built-ins
+## 9. Rules
 
-**Precedence:** built-in > pinned (from you) > lead-adopted. A rule always has an
-author and a reason. Lead-adopted rules expire after 14 days unless the lead
-renews them. Built-in and pinned rules don't expire, and the lead can't remove them.
+Rules are plain text in every agent's prompt. There are two kinds:
 
-**Built-in rules, seeded into every dazzle:**
+- **Pinned:** written by you in `dazzle.toml`. They never expire, and the lead
+  can't remove them.
+- **Lead-adopted:** they need an author and a reason, and they expire after
+  14 days unless the lead renews them.
 
-1. **Semantic commits.** Every commit message follows Conventional Commits:
-   `type(scope): summary`, where type is `feat`, `fix`, `docs`, `refactor`, `test`,
-   `chore`, `perf`, `build` or `ci`.
-2. **Commit often.** Commit each coherent step as soon as it works. Don't save
-   everything up for one large commit.
-3. **Never add AI attribution.** No `Co-Authored-By:` trailers for Claude or any
-   AI, and no "Generated with …" lines, in commits or PRs. Ever.
-4. **Nothing is done without evidence.** `task done` requires `--evidence`, such
-   as a commit, file, link or test output.
-5. **You can always reach the human.** No rule can stop an agent from posting to `#human`.
+Every template's formula starts with these pinned rules. You can edit or delete
+them like any other rule:
 
-**Enforcement beyond the prompt:**
+```toml
+[[rule]]
+text = "Use semantic commits: type(scope): summary (feat, fix, docs, refactor, test, chore, ...)."
+[[rule]]
+text = "Commit often: commit each coherent step as soon as it works."
+[[rule]]
+text = "Never add AI attribution: no Co-Authored-By trailers for Claude or any AI, no 'Generated with' lines, in commits or PRs."
+```
 
-- Every agent workspace that is a git repo gets a `commit-msg` hook. The hook
-  rejects subjects that aren't Conventional Commits and rejects any
-  `Co-Authored-By:` trailer naming an AI. The commit fails, and the agent sees why.
-- The `claude-code` adapter also passes `--settings` with commit and PR
-  attribution turned off, so the harness never adds the trailer in the first place.
+Two behaviors live in the CLI rather than in rules: `task done` requires
+`--evidence`, and posting to `#human` always works.
 
 ## 10. The lead
 
@@ -290,7 +287,7 @@ renews them. Built-in and pinned rules don't expire, and the lead can't remove t
 - **The goal of record lives in the DB.** If `GOAL.md` changes, everyone keeps
   working toward the old goal, and `#human` gets a notice until you run
   `dazzle goal accept`. This protects the goal from accidental agent edits.
-- **Limits:** the lead can't change the goal, built-in or pinned rules, budgets
+- **Limits:** the lead can't change the goal, pinned rules, budgets
   or `max_agents`, and can't block anyone from reaching `#human`.
 
 > The guardrails are protection against accidents, not a security boundary. An
@@ -308,7 +305,7 @@ interface Adapter {
 
 | Adapter | Status | Invocation |
 |---|---|---|
-| `claude-code` | v1 | `claude -p --output-format stream-json --verbose [--resume id] --settings '{…no attribution…}'` |
+| `claude-code` | v1 | `claude -p --output-format stream-json --verbose [--resume id]` |
 | `command` | v1 | any CLI from a template, e.g. `mytool --prompt-file {prompt_file}` |
 | `codex` | v2 | `codex exec --json [resume id]` |
 | `api` | later | direct Anthropic API calls with a built-in tool loop (shell + dazzle tools) |
@@ -324,8 +321,7 @@ interface Adapter {
   automatically.
 - A daily `VACUUM INTO state/backups/` snapshot is kept, with the last 7 retained.
 - `dazzle doctor` checks the lock, orphaned runs, the service file versus the
-  folder path, schema version, the harness binaries on PATH, git hooks and
-  disk usage.
+  folder path, schema version, the harness binaries on PATH and disk usage.
 - A `PAUSED` file is checked before every wake and every CLI write by an agent.
 
 ## 13. Source layout
@@ -343,7 +339,6 @@ src/
   prompt.ts       preamble + wake packet assembly
   adapters/       claude-code.ts  command.ts  codex.ts
   service.ts      launchd plist / systemd unit generation
-  hooks/          commit-msg (POSIX sh)
   serve.ts + ui.html
 assets/names.txt
 templates/<name>/ dazzle.toml, GOAL.md, personas/
@@ -362,7 +357,7 @@ Each milestone ends with tests passing and a series of small semantic commits.
    *Done when* `@pike do X` wakes one agent, which replies and sleeps, and a
    `kill -9` of the supervisor mid-run loses nothing.
 3. **Lead and team:** lead role, the goal of record, `hire`/`retire` under
-   `max_agents`, built-in rules plus the commit-msg hook, budgets and storm protection.
+   `max_agents`, rules, budgets and storm protection.
    *Done when* the lead turns one human post into tasks for hired agents, and a
    ping-pong loop is cut off at `max_chain`.
 4. **Ops:** `install`/`uninstall`, `doctor`, backups, `export`, `apply`,
