@@ -98,7 +98,7 @@ export function parseFormula(text: string): Formula {
 /** The formula as last applied. Agents and the supervisor read this, never the file. */
 export function appliedFormula(db: Database): Formula {
   const raw = getMeta(db, "formula");
-  return raw ? (JSON.parse(raw) as Formula) : fail("this dazzle has no applied formula. Run `dazzle apply`.");
+  return raw ? (JSON.parse(raw) as Formula) : fail("this dazzle isn't set up on this machine yet. Run `dazzle init`.");
 }
 
 /** Effective settings for one agent: its own columns, then its formula entry, then the defaults. */

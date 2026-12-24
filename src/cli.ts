@@ -83,12 +83,15 @@ function posted(m: board.Msg & { unknown: string[] }, verb: string, idOnly: bool
 const COMMANDS: Record<string, Cmd> = {
   init: {
     usage: "dazzle init [--template NAME | --from FILE_OR_URL]",
-    about: "Create a dazzle in ./.dazzle from a built-in template (blank, software-team, research, personal-ops) or a shared formula.",
+    about:
+      "Create a dazzle in ./.dazzle from a built-in template (blank, software-team, research, personal-ops) or a shared formula.\n" +
+      "In a cloned repository that already has a .dazzle/, it keeps those files and sets up the state for this machine.",
     vals: ["template", "from"],
     async run(a) {
       const { init } = await import("./setup");
-      const { dir, did } = await init(process.cwd(), { template: a.f.template as string, from: a.f.from as string });
-      emit({ dir, did }, `Created ${dir}\n${did.map((d) => `  ${d}`).join("\n")}\n\nNext:\n  1. Write the goal in .dazzle/GOAL.md\n  2. dazzle up --daemon\n  3. dazzle post 'what you want done'\n  4. dazzle inbox`);
+      const { dir, did, cloned } = await init(process.cwd(), { template: a.f.template as string, from: a.f.from as string });
+      const next = [...(cloned ? [] : ["Write the goal in .dazzle/GOAL.md"]), "dazzle up --daemon", "dazzle post 'what you want done'", "dazzle inbox"];
+      emit({ dir, did }, `${cloned ? "Set up the dazzle already in" : "Created"} ${dir}\n${did.map((d) => `  ${d}`).join("\n")}\n\nNext:\n${next.map((n, i) => `  ${i + 1}. ${n}`).join("\n")}`);
     },
   },
   apply: {

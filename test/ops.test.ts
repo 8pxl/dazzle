@@ -77,6 +77,24 @@ test("init --from a shared formula brings its personas, and a failed init leaves
   }
 }, 60_000);
 
+test("a cloned repository's .dazzle/ has no state: init sets it up and keeps the committed files", async () => {
+  const root = tmp(), env = { XDG_CONFIG_HOME: tmp() }, dir = join(root, ".dazzle");
+  await cli(root, ["init", "--template", "software-team"], env);
+  writeFileSync(join(dir, "personas", "reviewer.md"), "You review. Edited by the team.\n");
+  rmSync(join(dir, "state"), { recursive: true }); // what a fresh clone looks like
+
+  const before = await cli(root, ["status"], env);
+  expect(before.code).toBe(1);
+  expect(before.err).toContain("dazzle init");
+  expect((await cli(root, ["init", "--template", "research"], env)).err).toContain("already has a formula");
+
+  const r = await cli(root, ["init"], env);
+  expect(r.out).toContain("Set up the dazzle already in");
+  expect(agents(root).rows.map((a) => a.role)).toEqual(["lead", "member", "member", "member"]);
+  expect(readFileSync(join(dir, "personas", "reviewer.md"), "utf8")).toBe("You review. Edited by the team.\n");
+  expect((await cli(root, ["init"], env)).err).toContain("already exists");
+}, 60_000);
+
 test("the registry lists this machine's dazzles and forgets deleted ones", async () => {
   const config = tmp(), a = tmp(), b = tmp();
   const env = { XDG_CONFIG_HOME: config };

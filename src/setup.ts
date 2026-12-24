@@ -34,23 +34,27 @@ async function fromFormula(src: string): Promise<Record<string, string>> {
   return files;
 }
 
-export async function init(cwd: string, o: { template?: string; from?: string }): Promise<{ dir: string; did: string[] }> {
+export async function init(cwd: string, o: { template?: string; from?: string }): Promise<{ dir: string; did: string[]; cloned: boolean }> {
   const dir = join(cwd, ".dazzle");
-  if (existsSync(dir)) fail(`${dir} already exists`);
-  const files = o.from ? await fromFormula(o.from) : (TEMPLATES[o.template ?? "blank"] ?? fail(`no template named "${o.template}". Templates: ${Object.keys(TEMPLATES).join(", ")}`));
+  // A cloned repository brings .dazzle/ without its state (state/ isn't committed): keep the
+  // files as they are and only set the state up.
+  const cloned = existsSync(paths(dir).formula) && !existsSync(paths(dir).secret);
+  if (existsSync(dir) && !cloned) fail(`${dir} already exists`);
+  if (cloned && (o.template || o.from)) fail(`${dir} already has a formula. Run \`dazzle init\` with no options to set it up on this machine.`);
+  const files = cloned ? {} : o.from ? await fromFormula(o.from) : (TEMPLATES[o.template ?? "blank"] ?? fail(`no template named "${o.template}". Templates: ${Object.keys(TEMPLATES).join(", ")}`));
   const user = (process.env.USER ?? "").toLowerCase();
   const fill = (s: string) => s.replaceAll("{name}", basename(cwd)).replaceAll("{human}", validName(user) ? user : "human");
   try {
     for (const [rel, text] of Object.entries(files)) writeAtomic(join(dir, rel), rel === "dazzle.toml" ? fill(text) : text);
-    writeAtomic(join(dir, ".gitignore"), "state/\nPAUSED\n");
+    if (!cloned) writeAtomic(join(dir, ".gitignore"), "state/\nPAUSED\n");
     writeAtomic(paths(dir).secret, randomBytes(24).toString("hex"), 0o600);
     const db = openDb(paths(dir).db);
     const did = apply(db, dir);
     db.close();
     register(dir);
-    return { dir, did };
+    return { dir, did, cloned };
   } catch (e) {
-    rmSync(dir, { recursive: true, force: true }); // leave nothing half-made
+    rmSync(cloned ? paths(dir).state : dir, { recursive: true, force: true }); // leave nothing half-made
     throw e;
   }
 }
