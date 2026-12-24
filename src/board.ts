@@ -2,7 +2,7 @@
 import type { Database } from "bun:sqlite";
 import { getMeta } from "./db";
 import { fail } from "./dir";
-import { now } from "./time";
+import { fmtTime, now } from "./time";
 import { consume, enqueue } from "./wakes";
 
 export type Msg = {
@@ -192,6 +192,16 @@ export function archive(db: Database, who: Who, id: number, undo = false): Msg {
     setState(db, who, root, "archived", root.claimed_by, ", prev_state = state");
     return `${who.name} archived ${title(root)}`;
   });
+}
+
+/** A message as text: a header line, then the body indented. */
+export function fmtMsg(m: Msg & { new?: boolean }): string {
+  const head = [`#${m.id} ${m.channel}`, m.author, fmtTime(m.created_at)];
+  if (m.reply_to) head.push(`re #${m.reply_to}`);
+  else if (m.state) head.push(m.state === "claimed" ? `claimed by ${m.claimed_by}` : m.state);
+  if (m.replies !== undefined) head.push(`${m.replies} ${m.replies === 1 ? "reply" : "replies"}`);
+  if (m.new) head.push("new");
+  return `${head.join(" · ")}\n${m.body.replace(/^/gm, "  ")}`;
 }
 
 // ---- reading ----

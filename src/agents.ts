@@ -1,6 +1,7 @@
 // Who is on the team: identity tokens, the name pool, hire and retire.
 import type { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
 import defaultNames from "../assets/names.txt" with { type: "text" };
 import { log, team } from "./board";
 import { fail, paths, writeAtomic } from "./dir";
@@ -90,4 +91,23 @@ export function killGroup(pid: number, signal: NodeJS.Signals = "SIGTERM"): void
   try {
     process.kill(-pid, signal);
   } catch {}
+}
+
+/**
+ * Where an agent works. `worktree` gives it its own git worktree on branch dazzle/<name>, or the
+ * project root if the project isn't a git repo. `shared` is the project root. `private` is a scratch folder.
+ */
+export function workspace(dir: string, name: string, mode: string, create = false): string {
+  const root = dirname(dir), ws = paths(dir).workspace(name);
+  if (mode === "shared") return root;
+  if (existsSync(ws)) return ws;
+  if (mode === "worktree") {
+    const git = (...args: string[]) => Bun.spawnSync(["git", "-C", root, ...args], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
+    if (!git("rev-parse", "--verify", "HEAD")) return root;
+    if (create) mkdirSync(dirname(ws), { recursive: true });
+    if (create && !git("worktree", "add", "-b", `dazzle/${name}`, ws) && !git("worktree", "add", ws, `dazzle/${name}`)) return root;
+    return create ? ws : root;
+  }
+  if (create) mkdirSync(ws, { recursive: true });
+  return create ? ws : root;
 }
