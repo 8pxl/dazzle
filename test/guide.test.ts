@@ -13,12 +13,12 @@ const guide = readFileSync(join(import.meta.dir, "..", "src", "guide", "member.m
 const blocks = [...guide.matchAll(/```sh\n([\s\S]*?)```/g)].map((m) => m[1]!.replace(/^ {2}/gm, ""));
 const says = (d: Dazzle, name: string, body: string, replyTo?: number) => board.post(d.db, { name, human: false }, { body, replyTo });
 
-/** Run one example as an agent, with `dazzle` and `jq` on the PATH like an agent would have. */
+/** Run one example as an agent, with `dazzle` on the PATH like an agent would have. Nothing else is assumed: no jq. */
 async function sh(d: Dazzle, as: string, code: string, vars: Record<string, string | number>) {
   const bin = join(d.root, "bin");
   const proc = Bun.spawn(["sh", "-e", "-c", code], {
     cwd: d.root,
-    env: { ...process.env, ...agentEnv(d.dir, as), ...Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, String(v)])), PATH: `${bin}:${join(import.meta.dir, "bin")}:${process.env.PATH}` },
+    env: { ...process.env, ...agentEnv(d.dir, as), ...Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, String(v)])), PATH: `${bin}:${process.env.PATH}` },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -54,8 +54,9 @@ test("every example in the member guide runs", async () => {
     const r = await pending;
     if (r.code !== 0) throw new Error(`this example from the guide failed (exit ${r.code}):\n${code}\n${r.err}${r.out}`);
     ran.push(r.out);
-    if (code.includes("dazzle wait --thread")) expect(JSON.parse(r.out)).toMatchObject([{ author: "pike", body: "It's on pike/auth." }]);
-    if (lead) expect(JSON.parse(r.out.slice(0, r.out.lastIndexOf("}") + 1))).toMatchObject({ name: "grevy" });
+    if (code.includes("dazzle wait --thread")) expect(r.out).toContain("pike · ");
+    if (code.includes("dazzle wait --thread")) expect(r.out).toContain("It's on pike/auth.");
+    if (lead) expect(r.out).toContain("Hired grevy.");
   }
 
   // What the examples should have left behind.
@@ -88,6 +89,12 @@ test("what the guide says in prose holds", async () => {
   const j = await dz(d, ["whoami", "--json"], { as: "pike" });
   expect(j.err).toBe("· 1 new mention (general)\n");
   expect(() => j.json()).not.toThrow();
+  // "post --id and reply --id print only the new message's ID", even with something waiting.
+  const id = await dz(d, ["post", "--id", "a new thread"], { as: "pike" });
+  expect(id.out).toMatch(/^\d+\n$/);
+  expect(board.getMsg(d.db, Number(id.out)).body).toBe("a new thread");
+  expect((await dz(d, ["reply", id.out.trim(), "--id", "and a reply"], { as: "zebroid" })).out).toMatch(/^\d+\n$/);
+  expect(guide).not.toContain("jq");
   // "hire fails at the dazzle's agent limit" and only the lead hires.
   writeFileSync(join(d.root, "p.md"), "persona");
   expect((await dz(d, ["hire", "--persona", "p.md"], { as: "pike" })).err).toContain("only the lead can hire");

@@ -18,6 +18,8 @@ type Cmd = { usage: string; about: string; bools?: string[]; vals?: string[]; ru
 type Ctx = { dir: string; db: Database; who: board.Who; key: string; agent: Agent | null; formula: Formula };
 
 let json = false;
+/** Output meant for a program (--json, --id): the footer goes to stderr so stdout stays parseable. */
+let machine = false;
 let cached: Ctx | undefined;
 
 /** The dazzle we're in and who is acting: an agent if the supervisor's variables are set, else the human. */
@@ -67,7 +69,11 @@ async function textArg(a: Args, from: number, what = "the message text"): Promis
 
 const fmtMsgs = (msgs: board.Msg[], empty: string) => (msgs.length ? msgs.map(board.fmtMsg).join("\n") : empty);
 
-function posted(m: board.Msg & { unknown: string[] }, verb: string): void {
+function posted(m: board.Msg & { unknown: string[] }, verb: string, idOnly: boolean): void {
+  if (idOnly) {
+    machine = true;
+    return console.log(m.id);
+  }
   const woke = m.mentions.length ? ` Mentions: ${m.mentions.join(", ")}.` : "";
   const unknown = m.unknown.map((n) => `\nnote: @${n} isn't an active agent here, so it wakes no one`).join("");
   const { unknown: _, ...msg } = m;
@@ -134,28 +140,31 @@ const COMMANDS: Record<string, Cmd> = {
   },
 
   post: {
-    usage: "dazzle post [-c CHANNEL] 'TEXT' | -",
-    about: "Start a thread. The default channel is general. `-` reads the text from standard input.",
+    usage: "dazzle post [-c CHANNEL] [--id] 'TEXT' | -",
+    about: "Start a thread. The default channel is general. `-` reads the text from standard input.\n--id prints only the new message's ID, for use in a script.",
+    bools: ["id"],
     vals: ["channel"],
     async run(a) {
       const c = writable(ctx());
-      posted(board.post(c.db, c.who, { channel: a.f.channel as string, body: await textArg(a, 0) }), "Posted");
+      posted(board.post(c.db, c.who, { channel: a.f.channel as string, body: await textArg(a, 0) }), "Posted", !!a.f.id);
     },
   },
   reply: {
-    usage: "dazzle reply ID 'TEXT' | -",
-    about: "Reply to a message. This wakes that message's author.",
+    usage: "dazzle reply ID [--id] 'TEXT' | -",
+    about: "Reply to a message. This wakes that message's author. --id prints only the new message's ID.",
+    bools: ["id"],
     async run(a) {
       const c = writable(ctx());
-      posted(board.post(c.db, c.who, { replyTo: msgId(a._[0]), body: await textArg(a, 1) }), "Replied");
+      posted(board.post(c.db, c.who, { replyTo: msgId(a._[0]), body: await textArg(a, 1) }), "Replied", !!a.f.id);
     },
   },
   human: {
-    usage: "dazzle human 'TEXT' | -",
+    usage: "dazzle human [--id] 'TEXT' | -",
     about: "Post to the human's inbox. Always works, even when the dazzle is paused.",
+    bools: ["id"],
     async run(a) {
       const c = ctx();
-      posted(board.post(c.db, c.who, { channel: "human", body: await textArg(a, 0) }), "Posted");
+      posted(board.post(c.db, c.who, { channel: "human", body: await textArg(a, 0) }), "Posted", !!a.f.id);
     },
   },
   read: {
@@ -492,7 +501,7 @@ async function main(): Promise<void> {
   const cmd = COMMANDS[name] ?? fail(`unknown command "${name}". Run \`dazzle --help\`.`);
   const a = parse(rest, cmd);
   if (a.f.help) return console.log(`usage: ${cmd.usage}\n\n${cmd.about}`);
-  json = !!a.f.json;
+  json = machine = !!a.f.json;
   await cmd.run(a);
 
   // The footer: what arrived for you while you were busy. In --json mode it goes to stderr.
@@ -500,7 +509,7 @@ async function main(): Promise<void> {
   const w = waiting(cached.db, cached.key);
   const n = w.reduce((sum, r) => sum + r.n, 0);
   const line = n ? `· ${n} new ${n === 1 ? "mention" : "mentions"} (${w.map((r) => r.channel).join(", ")})${cached.who.human ? ": dazzle inbox" : ""}` : cached.who.human ? "" : "· no new mentions";
-  if (line && (!json || n)) (json ? console.error : console.log)(line);
+  if (line && (!machine || n)) (machine ? console.error : console.log)(line);
 }
 
 main().catch((e) => {
