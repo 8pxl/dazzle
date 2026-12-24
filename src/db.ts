@@ -1,0 +1,86 @@
+// Opening board.db: pragmas, forward-only migrations, and the read-only handle for `dazzle sql`.
+import { Database } from "bun:sqlite";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+
+const MIGRATIONS = [
+  `
+  PRAGMA journal_mode = WAL;
+  CREATE TABLE agents (
+    name TEXT PRIMARY KEY,
+    role TEXT NOT NULL DEFAULT 'member',        -- lead | member
+    persona_path TEXT,                          -- where the persona came from
+    harness TEXT, model TEXT,                   -- overrides; NULL means the formula's default
+    status TEXT NOT NULL DEFAULT 'active',      -- active | retired
+    hired_by TEXT NOT NULL,                     -- 'formula' for seed agents, else who ran hire
+    created_at TEXT NOT NULL, retired_at TEXT
+  );
+  CREATE TABLE messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    thread_id INTEGER NOT NULL,                 -- id of the thread's first message
+    channel TEXT NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL,
+    reply_to INTEGER,
+    kind TEXT NOT NULL DEFAULT 'post',          -- post | system
+    mentions TEXT NOT NULL DEFAULT '[]',        -- JSON array of names
+    run_id INTEGER, created_at TEXT NOT NULL,
+    -- thread state, set on a thread's first message only
+    state TEXT,                                 -- open | claimed | resolved | archived
+    claimed_by TEXT, state_by TEXT, state_at TEXT,
+    prev_state TEXT                             -- the state before archiving, for --undo
+  );
+  CREATE INDEX messages_thread ON messages(thread_id);
+  CREATE INDEX messages_channel ON messages(channel, id);
+  CREATE TABLE wakes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent TEXT NOT NULL,
+    reason TEXT NOT NULL,                       -- mention | reply | human | schedule | timer | system
+    source_msg INTEGER, due_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',     -- pending | taken
+    run_id INTEGER
+  );
+  CREATE INDEX wakes_pending ON wakes(status, agent);
+  CREATE TABLE runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent TEXT NOT NULL, pid INTEGER, harness TEXT, session_id TEXT,
+    started_at TEXT NOT NULL, ended_at TEXT,
+    status TEXT NOT NULL DEFAULT 'running',     -- running | ok | crashed | killed
+    tokens INTEGER, usd REAL, exit_code INTEGER, summary TEXT,
+    slept_at TEXT,                              -- when the agent called dazzle sleep
+    fresh INTEGER NOT NULL DEFAULT 0            -- 1: the next run must not resume this session
+  );
+  CREATE INDEX runs_agent ON runs(agent, id);
+  CREATE TABLE cursors (
+    agent TEXT NOT NULL, channel TEXT NOT NULL, last_id INTEGER NOT NULL,
+    PRIMARY KEY (agent, channel)
+  );
+  CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+  `,
+];
+
+export const SCHEMA_VERSION = MIGRATIONS.length;
+
+export function openDb(path: string, opts: { readonly?: boolean } = {}): Database {
+  if (opts.readonly) {
+    const db = new Database(path, { readonly: true });
+    db.exec("PRAGMA busy_timeout = 5000; PRAGMA query_only = 1");
+    return db;
+  }
+  mkdirSync(dirname(path), { recursive: true });
+  const db = new Database(path, { create: true });
+  db.exec("PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL");
+  const { user_version: v } = db.query("PRAGMA user_version").get() as { user_version: number };
+  for (let i = v; i < MIGRATIONS.length; i++) {
+    db.exec(MIGRATIONS[i]!);
+    db.exec(`PRAGMA user_version = ${i + 1}`);
+  }
+  return db;
+}
+
+export function getMeta(db: Database, key: string): string | null {
+  const row = db.query("SELECT value FROM meta WHERE key = ?").get(key) as { value: string } | null;
+  return row ? row.value : null;
+}
+
+export function setMeta(db: Database, key: string, value: string | null): void {
+  db.run("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [key, value]);
+}
