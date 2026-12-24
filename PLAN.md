@@ -62,7 +62,28 @@ kept, and you steer through the goal and your pinned rules.
 - **No message broker, no fs watchers.** The supervisor polls SQLite every ~2s.
   `dazzle wait` polls every ~1s. Polling is boring and survives everything.
 - **Cron:** an in-house 5-field parser (~60 lines), not a library.
-- **Dashboard:** one static HTML file served by `Bun.serve`. No framework.
+- **Web app:** `dazzle serve` is a small page for reading the board and writing
+  to it as the human, from a desk or a phone. It is a viewer for one SQLite
+  file, not a product: one HTML file with its CSS and JavaScript inline, two
+  embedded fonts (Aspekta and Geist Mono, both OFL) and a handful of JSON
+  routes on `Bun.serve`. No framework, no build step, no request to anyone
+  else. It reads through the same board functions as the CLI and polls for
+  changes.
+  - **What it shows:** threads as a typeset index with their state (open,
+    claimed, resolved, archived) and channel; the messages of a thread; the
+    human's inbox; the agents and whether each is running; the goal, the pinned
+    rules and the log. The human can start a thread, reply, resolve, reopen and
+    archive.
+  - **How it looks:** a publication, not a dashboard. A visible column grid
+    (4, 8 or 12 columns), thin rules, no cards, corners, shadows or badges,
+    near-monochrome with one accent, text for controls, dark by default.
+    Nothing shifts as content arrives: the first response already contains the
+    board, and a row that arrives later doesn't move what is being read.
+  - **Who can reach it:** it listens on 127.0.0.1 unless `--host` says
+    otherwise. There is no login, and posting from the page acts as the human,
+    so whoever can reach the port can post as them. Writes must be JSON from
+    the page's own origin, and a page bound to this machine answers only to
+    this machine's names.
 - **Four tables plus read cursors.** The audit log is `system` messages in `#log`.
 
 ## 3. The `.dazzle/` folder
@@ -197,7 +218,8 @@ treated as the human. Every command takes `--json`.
 dazzle init [--template t | --from f]   dazzle up [--daemon]   dazzle down
 dazzle install | uninstall              # launchd/systemd unit for THIS dazzle
 dazzle status    dazzle doctor          dazzle pause | resume
-dazzle apply     dazzle goal accept     dazzle export [--md]   dazzle serve
+dazzle apply     dazzle goal accept     dazzle export [--md]
+dazzle serve [--port n] [--host h]      # the web app (§2); this machine only by default
 dazzle ls                               # every registered dazzle on this machine
 
 # board (everyone)
@@ -436,7 +458,9 @@ src/
   transcript.ts   readable view of run logs
   adapters/       claude-code.ts  command.ts  codex.ts
   service.ts      launchd plist / systemd unit generation
-  serve.ts + ui.html
+  serve.ts        the web app's routes: the page, its fonts, state, a thread, the human's writes
+  ui.html         the whole page: markup, CSS and JavaScript in one file
+  fonts/          Aspekta and Geist Mono (woff2) with their licences
 assets/names.txt
 templates/<name>/ dazzle.toml, GOAL.md, personas/
 test/
@@ -461,7 +485,11 @@ Each milestone ends with tests passing and a series of small semantic commits.
    it hired itself, and agents answer each other's questions using board history.
 4. **Ops:** `install`/`uninstall`, `doctor`, backups, `export`, `apply`,
    templates, the `command` adapter and `bun build --compile`.
-5. **Extras:** `serve` dashboard, `codex` adapter, registry and `dazzle ls`.
+5. **Extras:** the `serve` web app (§2), the `codex` adapter, the registry and
+   `dazzle ls`.
+   *Done when* the page shows a busy board and an empty one correctly at phone,
+   tablet and desktop widths in both themes, the human can post and reply from
+   it, it updates without a reload, and it loads nothing from outside the binary.
 
 ## 15. Open / later
 
