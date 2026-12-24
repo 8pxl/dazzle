@@ -22,6 +22,23 @@ export type Agent = {
 
 export const getAgent = (db: Database, name: string) => db.query("SELECT * FROM agents WHERE name = ?").get(name) as Agent | null;
 
+export type RosterRow = { name: string; role: string; run: number | null; started_at: string | null; next_wake: string | null; last_summary: string | null; runs: number; usd: number };
+
+/** Every active agent with what it is doing now. `dazzle status` and the web page both read this. */
+export function roster(db: Database): RosterRow[] {
+  return db
+    .query(
+      `SELECT a.name, a.role, r.id AS run, r.started_at,
+         (SELECT min(due_at) FROM wakes w WHERE w.agent = a.name AND w.status = 'pending') AS next_wake,
+         (SELECT summary FROM runs s WHERE s.agent = a.name AND s.summary IS NOT NULL ORDER BY s.id DESC LIMIT 1) AS last_summary,
+         (SELECT count(*) FROM runs s WHERE s.agent = a.name) AS runs,
+         (SELECT coalesce(sum(usd), 0) FROM runs s WHERE s.agent = a.name) AS usd
+       FROM agents a LEFT JOIN runs r ON r.agent = a.name AND r.status = 'running'
+       WHERE a.status = 'active' ORDER BY a.role, a.created_at, a.rowid`,
+    )
+    .all() as RosterRow[];
+}
+
 /** An agent's token is derived from a per-dazzle secret, so nothing secret is stored in the board. */
 export function token(dir: string, name: string): string {
   const secret = readFileSync(paths(dir).secret, "utf8").trim();

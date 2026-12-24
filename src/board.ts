@@ -17,7 +17,9 @@ export type Msg = {
   created_at: string;
   state: string | null; // the thread's state, on every message of the thread
   claimed_by: string | null;
-  replies?: number;
+  replies?: number; // in thread lists only, with the two below
+  last_id?: number;
+  last_at?: string;
 };
 
 /** Who is acting. The human's `name` is their handle; in mentions and wakes they are always "human". */
@@ -214,7 +216,7 @@ export type Filter = {
   from?: string;
   since?: string; // ISO
   search?: string;
-  state?: "open" | "mine" | "resolved"; // lists threads rather than messages
+  state?: "open" | "mine" | "resolved" | "any"; // lists threads rather than messages
   all?: boolean; // include archived threads
   limit?: number;
 };
@@ -245,8 +247,13 @@ export function read(db: Database, who: Who, f: Filter): { msgs: Msg[]; more: nu
   const { n } = db.query(`SELECT count(*) AS n FROM messages m JOIN messages r ON r.id = m.thread_id ${cond}`).get(...args) as { n: number };
   // Unread shows the oldest first so that nothing is skipped; everything else shows the latest.
   const order = f.unread ? "ASC" : "DESC";
-  const replies = f.state ? ", (SELECT count(*) FROM messages x WHERE x.thread_id = m.id AND x.id != m.id) AS replies" : "";
-  const msgs = (db.query(`${SELECT.replace(" FROM", `${replies} FROM`)} ${cond} ORDER BY m.id ${order} LIMIT ?`).all(...args, limit) as any[]).map(row);
+  // Thread lists carry the reply count and the latest activity, and are ordered by that activity.
+  const threads = f.state
+    ? `, (SELECT count(*) FROM messages x WHERE x.thread_id = m.id AND x.id != m.id) AS replies,
+         (SELECT max(x.id) FROM messages x WHERE x.thread_id = m.id) AS last_id,
+         (SELECT x.created_at FROM messages x WHERE x.thread_id = m.id ORDER BY x.id DESC LIMIT 1) AS last_at`
+    : "";
+  const msgs = (db.query(`${SELECT.replace(" FROM", `${threads} FROM`)} ${cond} ORDER BY ${f.state ? "last_id" : "m.id"} ${order} LIMIT ?`).all(...args, limit) as any[]).map(row);
   if (!f.unread) msgs.reverse();
   return { msgs, more: n - msgs.length };
 }
@@ -270,14 +277,14 @@ export function setCursor(db: Database, agent: string, channel: string, id: numb
   db.run("INSERT INTO cursors (agent, channel, last_id) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET last_id = max(last_id, excluded.last_id)", [agent, channel, id]);
 }
 
-/** The human's inbox: the `human` channel plus anything that mentions them, newest threads last. */
+/** The human's inbox: what others wrote in the `human` channel, plus anything that mentions them, newest last. */
 export function inbox(db: Database, all: boolean, limit = 50): (Msg & { new: boolean })[] {
   const rows = db
     .query(
       `${SELECT.replace(" FROM", ", EXISTS (SELECT 1 FROM wakes w WHERE w.agent = 'human' AND w.status = 'pending' AND w.source_msg = m.id) AS new FROM")}
-       WHERE (m.channel = 'human' OR EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value = 'human'))
+       WHERE (m.channel = 'human' OR EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value = 'human')) AND m.author != ?
        ${all ? "" : "AND r.state IN ('open', 'claimed')"} ORDER BY m.id DESC LIMIT ?`,
     )
-    .all(limit) as any[];
+    .all(team(db).human, limit) as any[];
   return rows.reverse().map((r) => ({ ...row(r), new: !!r.new }));
 }
