@@ -31,13 +31,18 @@ const alive = (pid: number) => {
   }
 };
 
-/** Is a supervisor running for this dazzle? The lock is an exclusive SQLite transaction it holds for life. */
+/**
+ * Is a supervisor running for this dazzle? The lock is an exclusive SQLite transaction it holds
+ * for life. This probe only tries to read, which that lock refuses, so a probe can never be the
+ * reason a supervisor fails to take the lock.
+ */
 export function lockHeld(dir: string): boolean {
   const p = paths(dir).lock;
   if (!existsSync(p)) return false;
-  const lock = new Database(p);
+  const lock = new Database(p, { readonly: true });
   try {
-    lock.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE; ROLLBACK");
+    lock.exec("PRAGMA busy_timeout = 0");
+    lock.query("SELECT count(*) FROM sqlite_master").get();
     return false;
   } catch {
     return true;
@@ -250,7 +255,8 @@ export async function up(dir: string): Promise<void> {
   mkdirSync(p.supervisor, { recursive: true });
   const lock = new Database(p.lock);
   try {
-    lock.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE");
+    // A short wait rides out another process probing the lock at this instant.
+    lock.exec("PRAGMA busy_timeout = 1000; BEGIN EXCLUSIVE");
   } catch {
     fail(`a supervisor is already running for this dazzle${existsSync(p.pid) ? ` (pid ${readFileSync(p.pid, "utf8")})` : ""}`);
   }
@@ -276,8 +282,11 @@ export async function up(dir: string): Promise<void> {
 /** Start the supervisor in the background and return once it holds the lock. */
 export async function daemon(dir: string): Promise<number> {
   if (lockHeld(dir)) fail(`a supervisor is already running for this dazzle (pid ${supervisorPid(dir)})`);
-  const child = spawn(selfArgv()[0]!, [...selfArgv().slice(1), "up"], { env: { ...process.env, DAZZLE_DIR: dir }, detached: true, stdio: "ignore" });
+  mkdirSync(paths(dir).supervisor, { recursive: true });
+  const out = openSync(paths(dir).log, "a"); // anything it prints, such as a startup error, lands in the log
+  const child = spawn(selfArgv()[0]!, [...selfArgv().slice(1), "up"], { env: { ...process.env, DAZZLE_DIR: dir }, detached: true, stdio: ["ignore", out, out] });
   child.unref();
+  closeSync(out);
   for (let i = 0; i < 100 && !lockHeld(dir); i++) await new Promise((r) => setTimeout(r, 50));
   return lockHeld(dir) ? child.pid! : fail(`the supervisor didn't start. See ${paths(dir).log}`);
 }

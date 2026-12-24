@@ -135,6 +135,23 @@ test("a second supervisor refuses to start", async () => {
   expect(existsSync(paths(d.dir).pid)).toBe(false);
 }, 30_000);
 
+test("up --daemon and down work every time, with status probing the lock throughout", async () => {
+  const d = await fake(ECHO);
+  for (let i = 0; i < 6; i++) {
+    // Probes racing the start must never make the supervisor lose its own lock.
+    const probes = Promise.all([1, 2, 3].map(() => dz(d, ["status"])));
+    const started = await dz(d, ["up", "--daemon", "--json"]);
+    await probes;
+    if (started.code !== 0) throw new Error(`start ${i + 1} failed: ${started.err}`);
+    expect(lockHeld(d.dir)).toBe(true);
+    expect(Number(readFileSync(paths(d.dir).pid, "utf8"))).toBe(started.json().pid);
+    expect((await dz(d, ["up", "--daemon"])).err).toContain("already running");
+    expect((await dz(d, ["down"])).out).toContain("Supervisor stopped.");
+    expect(lockHeld(d.dir)).toBe(false);
+  }
+  expect((await dz(d, ["down"])).out).toContain("No supervisor was running.");
+}, 60_000);
+
 test("sleep sets the next wake, and a run that lingers after sleep is stopped", async () => {
   const d = await fake(`dazzle sleep --in 2h "Migrated 3 of 5 pages."\nsleep 30`);
   says("zebroid", "@pike do X", d);
