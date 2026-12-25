@@ -263,9 +263,10 @@ export function read(db: Database, who: Who, f: Filter): { msgs: Msg[]; more: nu
 }
 
 /**
- * A search as FTS5 query syntax. Words and "quoted phrases" must all appear (AND is allowed), OR between two of them
- * accepts either, and a trailing * matches any word that starts with what comes before it. Every other
- * character is plain text, so no search is a syntax error. Empty when there is no word to look for.
+ * A search as FTS5 query syntax. Words and "quoted phrases" must all appear (AND is allowed), OR
+ * between two of them accepts either, and a trailing * matches any word that starts with what comes
+ * before it. Every other character is plain text, so no search is a syntax error. Empty when there
+ * is no word to look for.
  */
 export function ftsQuery(text: string): string {
   const out: string[] = [];
