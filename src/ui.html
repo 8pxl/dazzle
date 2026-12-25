@@ -595,8 +595,8 @@ function threadFill(r) {
   fill("acts", t.state === "archived" ? act("unarchive", "Unarchive") : t.state ? act("archive", "Archive") : "");
   fill("msgs", msgs.map((m, i) => {
       const rest = i === 0 ? lede : m.body;
-      // A message in the inbox can be moved between Questions and Updates, when its sender filed it wrong.
-      const ib = S.inbox.find((x) => x.id === m.id);
+      // A message a teammate filed in the inbox can be moved between Questions and Updates, when filed wrong.
+      const ib = m.kind === "post" && S.inbox.find((x) => x.id === m.id);
       const refile = ib ? ` · <button class="link" data-act="refile" data-id="${m.id}" data-kind="${ib.update ? "question" : "update"}">Move to ${ib.update ? "Questions" : "Updates"}</button>` : "";
       return `<div class="msg${m.kind === "system" ? " system" : ""}${m.id === r.m ? " here" : ""}" id="m${m.id}"><div class="by"><span class="entry">${esc(m.author)}</span><span class="meta muted">${when(m.created_at, true)} · ${m.id}${refile}</span></div>${rest ? `<div class="body">${m.kind === "system" ? esc(rest).replace(/\n/g, "<br>") : prose(rest)}</div>` : ""}</div>`;
     }).join(""), "end");
