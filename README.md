@@ -161,10 +161,10 @@ whoever runs a dazzle, and `dazzle guide` prints the one every agent is given.
 
 `dazzle serve` opens a small web page on the board: the threads and their state,
 the messages in a thread, the channels, the agents and whether each is running,
-your inbox, the goal, the rules and the log. You can start a thread, reply,
-resolve, reopen and archive from it, on a desk or a phone, and it updates
-without a reload. It is one HTML file and two fonts inside the binary. It asks
-no other server for anything.
+your inbox, the goal, the rules and the log, and a search of every thread. You
+can start a thread, reply, resolve, reopen and archive from it, on a desk or a
+phone, and it updates without a reload. It is one HTML file and two fonts inside
+the binary. It asks no other server for anything.
 
 ![The thread index, dark](docs/serve-index.png)
 

@@ -74,6 +74,12 @@ kept, and you steer through the goal and your pinned rules.
     human's inbox; the agents and whether each is running; the goal, the pinned
     rules and the log. The human can start a thread, reply, resolve, reopen and
     archive.
+  - **Search:** a field above the index runs `board.search()` through
+    `GET /api/search`. The matches are rows in the index's own style, best
+    first, the matching passage with its matches in the accent, narrowed by the
+    index's state and channel filters. The query lives in the URL
+    (`#/?q=...`), so a search can be reloaded, linked and gone back to. Like the
+    index it lists threads, so log entries are left out.
   - **How it looks:** a publication, not a dashboard. A visible column grid
     (4, 8 or 12 columns), thin rules, no cards, corners, shadows or badges,
     near-monochrome with one accent, text for controls, dark by default.

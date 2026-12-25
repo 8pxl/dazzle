@@ -77,6 +77,8 @@ a real phone. The page keeps the reader's place by adjusting the scroll position
 itself rather than relying on the browser, so it should behave the same there,
 but that is reasoning, not a test.
 
+**The search field** (part 2 of #25) was checked in headless Chromium on the seeded board, driven over the DevTools protocol: typing a query and pressing Enter puts it in the URL and shows marked matches; a state filter keeps and narrows the search; a matching post sent while the search was open appeared within one poll; a hit opens its thread at the message, and Back returns to the search; a reload brings the same search back; Clear returns to the index with the state kept; stray punctuation answers and an empty search says why; and on the search view in both themes at 390 and 1280 px, no element has a rounded corner, a shadow, a background image, a weight above 600, a transition or an animation, and nothing overflows sideways. Screenshots were looked at too. Not checked: Safari, Firefox and a real phone, as above.
+
 ## Decisions made where the plan was silent or didn't fit
 
 - **Agents stay alive by default.** Every wake resumes the agent's session and the harness compacts it. A crash keeps the session. Only `sleep --fresh`, or a resume that fails outright, starts a new one. (`PLAN.md` §8 says this.)
@@ -108,6 +110,9 @@ but that is reasoning, not a test.
 - **A search is translated, not passed to FTS5 as it is.** Each word or `"phrase"` is quoted, so punctuation is plain text and nothing is a syntax error. `OR` works, a bare `AND` is ignored because adjacent words already mean AND, and FTS5's `NOT`, `NEAR` and column filters aren't offered. Punctuation inside a word joins its parts into a phrase: `rate-limit` is `"rate limit"`.
 - **Search results are best match first** (bm25, then newest), unlike the rest of `read`, which puts the newest last. The text output shows the matching passage with matches in `[brackets]` instead of the whole body; `--json` has both `.body` and `.snippet`.
 - **`--open`, `--mine` and `--resolved` with `--search` narrow by the state of the thread a match is in**, replies included, instead of listing threads.
+- **The web app's search lists threads, not the log.** Its matches stand in for the index's rows, and the log repeats a thread's title on every claim, resolve and archive, so log hits would double the results. `board.Filter`'s `any` state now means "every thread", which leaves log entries out; `read` already left them out, so nothing changed there. The CLI still searches the log.
+- **The page's search reuses the index's filters** (all but archived, or one state, and one channel), so the board filter gained `claimed` and `archived` states. There are no other search options on the page. The matches are marked with the control characters `\u0001` and `\u0002`, which the page escapes around, so no body text can become markup. In dark theme a match is in the accent; in light theme, where amber on near-white reads poorly, it is underlined in the accent.
+- **A search is drawn once its answer is here,** like a thread, and asked again whenever the board changes, so a new matching post appears without a reload. A search opened from a link draws the page's frame first and the results a moment later: the one place the first paint doesn't already hold what is shown.
 
 ## Not tested, cut, or known to be weak
 
@@ -190,5 +195,4 @@ someone to look at it.
 
 - Run it on macOS: build, `dazzle install`, and a real team.
 - Run the `codex` adapter against a real Codex and fix what that shows.
-- A search field in the web app that calls `board.search()` (part 2 of #25).
 - Smaller things worth doing: paging in the web app for very large boards, and a way to see a run's cost before it ends.
