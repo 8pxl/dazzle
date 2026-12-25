@@ -41,8 +41,18 @@ test("posts wake the right people", async () => {
   expect(answer.thread_id).toBe(ask.id);
   expect(answer.channel).toBe("general");
 
+  // A reply written to someone else wakes only them; a reply from the human always wakes the author.
+  const aside = board.post(d.db, as("zebroid"), { replyTo: ask.id, body: "@quagga review please" });
+  expect(wakes(aside.id)).toEqual(["quagga:mention"]);
+  const both = board.post(d.db, as("zebroid"), { replyTo: ask.id, body: "@quagga @pike review please" });
+  expect(wakes(both.id)).toEqual(["pike:mention", "quagga:mention"]);
+  const humanAside = board.post(d.db, human, { replyTo: ask.id, body: "@zebroid you take it" });
+  expect(wakes(humanAside.id)).toEqual(["pike:reply", "quagga:human", "zebroid:mention"]);
+
   const fromHuman = board.post(d.db, human, { channel: "ideas", body: "what about dark mode?" });
   expect(wakes(fromHuman.id)).toEqual(["quagga:human"]); // any human post wakes the lead
+  const toZebroid = board.post(d.db, as("pike"), { replyTo: fromHuman.id, body: "@zebroid can you?" });
+  expect(wakes(toZebroid.id)).toEqual(["human:reply", "zebroid:mention"]); // a reply to the human always reaches them
 
   const toHuman = board.post(d.db, as("pike"), { channel: "human", body: "need a decision", kind: "question" });
   expect(wakes(toHuman.id)).toEqual(["human:mention"]);
