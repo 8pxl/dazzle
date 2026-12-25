@@ -194,6 +194,7 @@ code{line-height:1}
 .compose label{display:block;color:var(--muted);padding-bottom:0.375rem}
 .compose textarea,.compose input{display:block;width:100%;font-size:1rem;line-height:1.375rem;border-bottom:1px solid var(--line);padding-block:0.25rem;resize:none}
 .compose textarea{min-height:4.5rem;field-sizing:content}
+.compose :disabled,button:disabled{color:var(--muted);cursor:default}
 .compose textarea:focus,.compose input:focus{outline:none;border-bottom-color:var(--line-strong)}
 .compose textarea::placeholder,.compose input::placeholder{color:var(--faint)}
 .compose .send{display:flex;gap:1.25rem;align-items:baseline;padding-top:0.625rem}
@@ -697,6 +698,23 @@ async function send(path, payload, errId) {
   }
 }
 
+// One press, one post. While `el` (a form, or a lone button) is sending, a second press does nothing,
+// its controls are disabled and it says it is sending, until the answer comes.
+async function sending(el, fn) {
+  if (el.dataset.busy) return null;
+  el.dataset.busy = "1";
+  const controls = el.elements ? [...el.elements] : [el], note = el.querySelector(".err");
+  controls.forEach((c) => (c.disabled = true));
+  if (note) note.textContent = "Sending…";
+  try {
+    return await fn();
+  } finally {
+    delete el.dataset.busy;
+    controls.forEach((c) => (c.disabled = false));
+    if (note && note.textContent === "Sending…") note.textContent = "";
+  }
+}
+
 addEventListener("hashchange", draw);
 addEventListener("scroll", () => frame && scrolls.set(frame.hash, scrollY), { passive: true });
 document.addEventListener("visibilitychange", poll);
@@ -720,7 +738,7 @@ document.addEventListener("click", async (e) => {
   }
   const box = document.getElementById("reply-body"), body = box ? box.value : "";
   if (act === "resolve" && !body.trim()) return (document.getElementById("reply-err").textContent = "Write a closing note first: what was done, and how to check it."), box.focus();
-  const j = await send(`/api/${act}`, { id: r.id, body }, "reply-err");
+  const j = await sending(b.closest("form") || b, () => send(`/api/${act}`, { id: r.id, body }, "reply-err"));
   if (j && box && (act === "resolve" || act === "reopen")) box.value = "";
 });
 document.addEventListener("submit", async (e) => {
@@ -733,10 +751,10 @@ document.addEventListener("submit", async (e) => {
   const body = form.elements.body.value;
   if (!body.trim()) return form.elements.body.focus();
   if (form.id === "reply") {
-    if (await send("/api/reply", { id: route().id, body }, "reply-err")) form.elements.body.value = "";
+    if (await sending(form, () => send("/api/reply", { id: route().id, body }, "reply-err"))) form.elements.body.value = "";
   } else {
-    const j = await send("/api/post", { channel: form.elements.channel.value.trim().replace(/^#/, ""), body }, "new-err");
-    if (j) location.hash = `#/t/${j.id}`;
+    const j = await sending(form, () => send("/api/post", { channel: form.elements.channel.value.trim().replace(/^#/, ""), body }, "new-err"));
+    if (j) (form.elements.body.value = ""), (location.hash = `#/t/${j.id}`);
   }
 });
 // Cmd or Ctrl with Enter sends.
