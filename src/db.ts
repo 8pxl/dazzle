@@ -1,4 +1,4 @@
-// Opening board.db: pragmas, forward-only migrations, and the read-only handle for `dazzle sql`.
+// Opening board.db: pragmas, forward-only migrations, the search index, and the read-only handle for `dazzle sql`.
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -73,7 +73,44 @@ export function openDb(path: string, opts: { readonly?: boolean } = {}): Databas
     db.exec(MIGRATIONS[i]!);
     db.exec(`PRAGMA user_version = ${i + 1}`);
   }
+  ensureIndex(db);
   return db;
+}
+
+/** Whether this SQLite has FTS5. Bun's own SQLite does; on macOS Bun uses the system's. */
+export function hasFts5(db: Database): boolean {
+  try {
+    db.query("SELECT fts5(NULL)").get();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The full-text index over message bodies. It holds only words derived from `messages`, which it
+// reads its text from (an external-content table), so it can be dropped and rebuilt at any time.
+// Bodies are never changed or deleted, so one trigger on insert keeps it in step.
+const INDEX = `
+  CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(body, content = 'messages', content_rowid = 'id', tokenize = 'porter unicode61');
+  CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages BEGIN
+    INSERT INTO messages_fts (rowid, body) VALUES (new.id, new.body);
+  END;
+  INSERT INTO messages_fts (messages_fts) VALUES ('rebuild');
+`;
+
+/**
+ * Create the index and index every existing message, once. It isn't a numbered migration because a
+ * board must still open where SQLite lacks FTS5: there the trigger is dropped so posting keeps working,
+ * and back on a SQLite with FTS5 it is created again and the index rebuilt with what it missed.
+ */
+function ensureIndex(db: Database): void {
+  const indexed = () => !!db.query("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'messages_fts_insert'").get();
+  const fts = hasFts5(db);
+  if (fts === indexed()) return;
+  db.transaction(() => {
+    if (fts === indexed()) return; // another process got here first
+    db.exec(fts ? INDEX : "DROP TRIGGER messages_fts_insert");
+  }).immediate();
 }
 
 export function getMeta(db: Database, key: string): string | null {
