@@ -8,6 +8,7 @@ export type Start = { promptFile: string; sessionId?: string; model?: string; ef
 /** `usd` is what this run cost. A harness that reports only the whole session's cost so far, across
  * resumed runs, gives `sessionUsd` instead, and the supervisor works out this run's share. */
 /** `context` is how many tokens the session held at the turn just reported: how big it has grown. */
+/** `tokens` is what this line adds to the run's count: a run that takes pushed messages may have several turns. */
 /** `shown` is a pushed message's ID, once the harness has put it in front of the agent. */
 export type Parsed = { sessionId?: string; tokens?: number; usd?: number; sessionUsd?: number; context?: number; text?: string; shown?: number };
 

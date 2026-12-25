@@ -165,7 +165,7 @@ export class Supervisor {
     if (end < 0) return;
     this.offsets.set(r.id, from + end + 1);
     const parse = (ADAPTERS[r.harness] ?? ADAPTERS.command!).parse;
-    let context: number | undefined, slept: boolean | undefined;
+    let context: number | undefined, slept: boolean | undefined, tokens: number | undefined;
     for (const line of buf.subarray(0, end).toString().split("\n")) {
       const e = parse(line);
       if (!e) continue;
@@ -174,7 +174,8 @@ export class Supervisor {
       // A pushed message the agent has now been shown counts as read, by this run. Not once the run has
       // slept: the agent has said goodbye and won't act on it, so it wakes the next run instead.
       if (e.shown && !(slept ??= !!(this.db.query("SELECT slept_at FROM runs WHERE id = ?").get(r.id) as Run).slept_at)) consume(this.db, r.agent, [e.shown], r.id);
-      if (e.usd !== undefined || e.tokens !== undefined) this.db.run("UPDATE runs SET usd = coalesce(?, usd), tokens = coalesce(?, tokens) WHERE id = ?", [e.usd ?? null, e.tokens ?? null, r.id]);
+      if (e.usd !== undefined) this.db.run("UPDATE runs SET usd = ? WHERE id = ?", [e.usd, r.id]);
+      if (e.tokens !== undefined) tokens = (tokens ?? 0) + e.tokens;
       // A session total, less what this agent's earlier runs in the same session were already charged.
       // A run that never reported one (a crash, say) is counted in the next run's share.
       if (e.sessionUsd !== undefined)
@@ -184,6 +185,8 @@ export class Supervisor {
         );
     }
     if (context !== undefined) this.db.run("UPDATE runs SET context = ? WHERE id = ?", [context, r.id]);
+    // Each turn's tokens add up. Read from the start of the file (after a restart, say), the count starts over.
+    if (tokens !== undefined) this.db.run("UPDATE runs SET tokens = ? + iif(?, 0, coalesce(tokens, 0)) WHERE id = ?", [tokens, from === 0 ? 1 : 0, r.id]);
   }
 
   private reap(): void {

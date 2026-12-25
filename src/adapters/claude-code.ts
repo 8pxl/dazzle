@@ -46,9 +46,11 @@ export const claudeCode: Adapter = {
     if (e.type === "system" && e.subtype === "init") return { sessionId: e.session_id };
     if (e.type === "assistant" || e.type === "user") {
       const content = e.message?.content;
-      // A pushed message, echoed when the agent is shown it.
-      const pushed = e.type === "user" && typeof content === "string" ? /^\[dazzle: message #(\d+)\]/.exec(content) : null;
-      if (pushed) return { text: content, shown: Number(pushed[1]) };
+      // A message echoed from the run's input: the prompt, already in the transcript, or a pushed one, when the agent is shown it.
+      if (e.type === "user" && typeof content === "string") {
+        const pushed = /^\[dazzle: message #(\d+)\]/.exec(content);
+        return pushed ? { text: content, shown: Number(pushed[1]) } : null;
+      }
       const text = (typeof content === "string" ? [content] : (content ?? []).map(block)).filter(Boolean).join("\n");
       // What the model read at this turn is the session's size. A subagent's turns are its own, not the session's.
       const u = e.type === "assistant" && !e.parent_tool_use_id ? e.message?.usage : undefined;
@@ -56,7 +58,7 @@ export const claudeCode: Adapter = {
       return text || context ? { text: text || undefined, context } : null;
     }
     if (e.type === "result") {
-      // total_cost_usd counts the whole session, earlier resumed runs included; usage is this run's alone.
+      // total_cost_usd counts the whole session, earlier resumed runs included; usage is this turn's alone.
       const u = e.usage ?? {};
       const tokens = (u.input_tokens ?? 0) + (u.output_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
       return { sessionId: e.session_id, sessionUsd: e.total_cost_usd, tokens, text: e.is_error ? `(the run ended with an error) ${e.result ?? e.subtype}` : undefined };
