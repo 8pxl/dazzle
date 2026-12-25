@@ -68,15 +68,21 @@ const MIGRATIONS = [
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
+// How long a command waits for another process to finish writing before it gives up with "database
+// is locked". Every write is a short transaction, but on a busy machine (a deploy building while
+// tests and agents run) one can be held up for seconds, and 5 seconds once made a human's post fail.
+// Waiting is always better than losing a post, so the wait is long.
+export const BUSY_MS = 30_000;
+
 export function openDb(path: string, opts: { readonly?: boolean } = {}): Database {
   if (opts.readonly) {
     const db = new Database(path, { readonly: true });
-    db.exec("PRAGMA busy_timeout = 5000; PRAGMA query_only = 1");
+    db.exec(`PRAGMA busy_timeout = ${BUSY_MS}; PRAGMA query_only = 1`);
     return db;
   }
   mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path, { create: true });
-  db.exec("PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL");
+  db.exec(`PRAGMA busy_timeout = ${BUSY_MS}; PRAGMA synchronous = NORMAL`);
   const version = () => (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
   for (let i = version(); i < MIGRATIONS.length; i = version()) {
     // The first migration sets WAL, which can't be done inside a transaction. Later ones run under the
