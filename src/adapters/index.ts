@@ -10,7 +10,8 @@ export type Start = { promptFile: string; sessionId?: string; model?: string; ef
 /** `context` is how many tokens the session held at the turn just reported: how big it has grown. */
 /** `tokens` is what this line adds to the run's count: a run that takes pushed messages may have several turns. */
 /** `shown` is a pushed message's ID, once the harness has put it in front of the agent. */
-export type Parsed = { sessionId?: string; tokens?: number; usd?: number; sessionUsd?: number; context?: number; text?: string; shown?: number };
+/** `lifts` is when a usage limit that now refuses the agent lifts, in ms since 1970, as the harness gave it: check it. 0 if none does. */
+export type Parsed = { sessionId?: string; tokens?: number; usd?: number; sessionUsd?: number; context?: number; text?: string; shown?: number; lifts?: number };
 
 export type Adapter = {
   /** A shell command that runs the harness to completion. The prompt is in `promptFile`. */

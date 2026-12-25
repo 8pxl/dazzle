@@ -305,7 +305,10 @@ stay alive.
    becomes `crashed`, its wakes go back to `pending`, and a note goes into `#log`.
    The retry waits 15 seconds, doubling with each crash in a row up to 15
    minutes, so a broken agent can't spin. The lead is woken by the first crash
-   in a row only.
+   in a row only. Two crashes are not the agent's fault. If a resume finds its
+   session gone, the next run starts fresh at once and the lead isn't woken. If
+   Claude Code says when the usage limit that refused it lifts, the next try
+   comes at that moment, or after 15 minutes if that is sooner.
 
 **Memory:** nothing important lives only in a session.
 

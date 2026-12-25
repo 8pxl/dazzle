@@ -266,6 +266,75 @@ exit 0`,
   expect(readFileSync(join(d.root, "args"), "utf8").split("\n").map((l) => l.includes("--resume s1"))).toEqual([false, true, true, true, false, false]);
 });
 
+test("a lost session starts afresh at once, and a run refused by a usage limit is tried again as it lifts", async () => {
+  // A fake `claude` that prints what the real one does: while `gone` exists it can't resume, and `limit` holds the reset time it is refused with.
+  const d = await mk({ toml: `[dazzle]\nname = "t"\nhuman = "kei"\n[defaults]\nharness = "claude-code"\nworkspace = "shared"\n[lead]\nharness = "command"\ncommand = "true"\n`, agents: ["pike"] });
+  const bin = join(d.root, "bin"), flag = (f: string) => join(d.root, f);
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "claude"),
+    `#!/bin/sh
+echo "$*" >> "${flag("args")}"
+case "$*" in *--resume*) if [ -f "${flag("gone")}" ]; then
+  echo '{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"session_id":"s1","total_cost_usd":0,"usage":{},"errors":["No conversation found"]}'; exit 1
+fi;; esac
+echo '{"type":"system","subtype":"init","session_id":"s1"}'
+if [ -f "${flag("limit")}" ]; then echo "{\\"type\\":\\"rate_limit_event\\",\\"rate_limit_info\\":{\\"status\\":\\"rejected\\",\\"resetsAt\\":$(cat "${flag("limit")}")}}"
+  [ -f "${flag("answered")}" ] && echo '{"type":"assistant","message":{"content":[],"usage":{"input_tokens":9}}}'; exit 1
+fi
+echo '{"type":"result","subtype":"success","num_turns":1,"session_id":"s1","total_cost_usd":0,"usage":{}}'`,
+    { mode: 0o755 },
+  );
+  const wokeLead = () => (d.db.query("SELECT count(*) AS n FROM wakes w JOIN messages m ON m.id = w.source_msg WHERE w.agent = 'quagga' AND m.body LIKE '%crashed%'").get() as { n: number }).n;
+  up(d, { PATH: `${bin}:${process.env.PATH}` });
+  says("zebroid", "@pike one", d);
+  await done(d, "pike", 1);
+
+  writeFileSync(flag("gone"), "");
+  says("zebroid", "@pike two", d);
+  const three = await done(d, "pike", 3);
+  expect(three.map((r) => [r.status, r.session_id])).toEqual([["ok", "s1"], ["crashed", null], ["ok", "s1"]]);
+  expect(Date.parse(three[2]!.started_at) - Date.parse(three[1]!.ended_at!)).toBeLessThan(5_000);
+  expect(readFileSync(flag("args"), "utf8").trim().split("\n").map((l) => l.includes("--resume"))).toEqual([false, true, false]);
+  expect(prompt(d, three[2]!)).toContain("@pike two");
+  expect(wokeLead()).toBe(0);
+  rmSync(flag("gone"));
+
+  // Each refusal in a row, by the reset time it gives, and the pause that follows it, in seconds.
+  let n = 3;
+  const refused = async (reset: number | string) => {
+    writeFileSync(flag("limit"), String(reset));
+    if (n === 3) says("zebroid", "@pike three", d);
+    else d.db.run("UPDATE wakes SET due_at = ? WHERE agent = 'pike' AND status = 'pending'", [new Date().toISOString()]);
+    const r = (await done(d, "pike", ++n))[n - 1]!;
+    expect(r.status).toBe("crashed");
+    const { due_at } = d.db.query("SELECT due_at FROM wakes WHERE agent = 'pike' AND status = 'pending'").get() as { due_at: string };
+    return { due: Date.parse(due_at), pause: Math.round((Date.parse(due_at) - Date.parse(r.ended_at!)) / 1000) };
+  };
+  const secs = Math.floor(Date.now() / 1000);
+  expect((await refused(secs + 5 * 3600)).pause).toBe(900); // far off: the slowest pace
+  expect(wokeLead()).toBe(1);
+  // Times not to be believed leave the usual growing pause: past, in the wrong unit, not a time.
+  expect((await refused(secs - 60)).pause).toBe(30);
+  expect((await refused((secs + 60) * 1000)).pause).toBe(60);
+  expect((await refused('"soon"')).pause).toBe(120);
+  expect((await refused(secs + 60)).due).toBe((secs + 60) * 1000); // on the dot
+  expect((await refused(secs + 60)).pause).toBe(480); // but not twice in a row
+  // The model answered after all, so the limit isn't why the run crashed.
+  writeFileSync(flag("answered"), "");
+  expect((await refused(secs + 60)).pause).toBe(900);
+  rmSync(flag("answered"));
+  expect(wokeLead()).toBe(1);
+
+  const lifts = Math.floor(Date.now() / 1000) + 3;
+  expect((await refused(lifts)).due).toBe(lifts * 1000);
+  rmSync(flag("limit"));
+  const last = (await done(d, "pike", n + 1))[n]!;
+  expect(last.status).toBe("ok");
+  expect(Date.parse(last.started_at) - lifts * 1000).toBeGreaterThanOrEqual(0);
+  expect(Date.parse(last.started_at) - lifts * 1000).toBeLessThan(5_000);
+});
+
 test("nothing wakes while paused or over the spend cap", async () => {
   const d = await fake(`echo '{"usd": 1.7}'\n${ECHO}`, { extra: "usd_per_day = 2" });
   await dz(d, ["pause"]);
