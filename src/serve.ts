@@ -63,7 +63,7 @@ function state(db: Database, dir: string, rev = revision(db, dir)) {
 const thread = (db: Database, id: number) => board.read(db, { name: "", human: true }, { thread: id, limit: 5000 }).msgs;
 
 /** What a persona says the agent is for: the first two sentences of its first paragraph that isn't a heading. */
-export function about(persona: string): string {
+function about(persona: string): string {
   const first = persona.split(/\n\s*\n/).find((p) => p.trim() && !p.trim().startsWith("#")) ?? "";
   const text = first.replace(/\s+/g, " ").trim();
   return (text.match(/[^.!?]+[.!?]+(?=\s|$)/g) ?? [text]).slice(0, 2).join("").trim();

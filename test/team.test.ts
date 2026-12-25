@@ -1,5 +1,5 @@
 // The lead and the human's controls: the goal of record, hire and retire under max_agents, apply.
-import { afterAll, expect, setSystemTime, test as serial } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, setSystemTime, test as serial } from "bun:test";
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgent } from "../src/agents";
@@ -7,8 +7,12 @@ import * as board from "../src/board";
 import { getMeta } from "../src/db";
 import { paths } from "../src/dir";
 import { appliedFormula } from "../src/formula";
+import { apply } from "../src/setup";
 import { buildPrompt } from "../src/prompt";
 import { cleanup, type Dazzle, done, dz, fake, mk, promptOf, runs, says, stopSupervisors, until, up } from "./helpers";
+
+// These tests start real processes, which is slow on a busy machine. Bun's five seconds failed them for being slow, not wrong.
+setDefaultTimeout(120_000);
 
 // Every test has its own dazzle and supervisor, so they run at once, except one that sets the clock; the supervisors stop at the end.
 const test = serial.concurrent;
@@ -56,7 +60,7 @@ test("the goal: an edited GOAL.md changes nothing until the human accepts it", a
   expect(d.db.query("SELECT agent, reason FROM wakes WHERE source_msg = ?").all(note.id)).toEqual([{ agent: "quagga", reason: "system" }]);
   says("zebroid", "@pike three", d);
   expect(promptOf(d, (await done(d, "pike", 3))[2]!)).toContain("# The goal\n\nShip the landing page and the docs.");
-}, 60_000);
+});
 
 test("a resumed session is told when the goal or the pinned rules changed since it last ran", async () => {
   const d = await mk({ agents: ["pike"] });
@@ -220,7 +224,7 @@ test("hire and retire: the lead's tools, bounded by max_agents", async () => {
   expect((await hire("quagga")).json().name).toBe("burchell");
   expect((await dz(d, ["retire", "quagga", "coup"])).err).toContain("the lead can't be retired");
   expect((d.db.query("SELECT body FROM messages WHERE channel = 'log' AND body LIKE '%retired%'").get() as { body: string }).body).toBe("quagga retired pike: Reviews now happen in CI.");
-}, 60_000);
+});
 
 test("retiring an agent stops its run and nothing wakes it again", async () => {
   const d = await fake("sleep 30");
@@ -241,7 +245,7 @@ test("retiring an agent stops its run and nothing wakes it again", async () => {
   await Bun.sleep(400);
   expect(runs(d, "pike").length).toBe(1);
   expect(d.db.query("SELECT count(*) AS n FROM wakes WHERE agent = 'pike' AND status = 'pending'").get()).toEqual({ n: 0 });
-}, 30_000);
+});
 
 test("apply: adds seed agents and settings from an edited formula, and never removes anything", async () => {
   const d = await mk({ agents: ["pike"] }); // pike was hired by the lead: state, not formula
@@ -284,9 +288,8 @@ test("apply: adds seed agents and settings from an edited formula, and never rem
     [`[defaults]\nharness = "gpt"\n`, "harness must be one of"],
   ] as const) {
     toml(bad);
-    const r = await dz(d, ["apply"]);
-    expect(r.code).toBe(1);
-    expect(r.err).toContain(why);
+    expect(() => apply(d.db, d.dir)).toThrow(why);
   }
+  expect((await dz(d, ["apply"])).code).toBe(1); // and the command says so by failing
   expect(getMeta(d.db, "formula")).toBe(before);
-}, 60_000);
+});

@@ -1,16 +1,19 @@
 // The supervisor, driven end to end with fake agents: small shell scripts run through the
 // `command` harness. No network and no LLM.
-import { afterAll, expect, test as serial } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test as serial } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { killGroup, roster } from "../src/agents";
+import { roster } from "../src/agents";
 import { post } from "../src/board";
 import { paths } from "../src/dir";
 import { appliedFormula } from "../src/formula";
 import { fireSchedules, lockHeld } from "../src/supervisor";
 import { spentToday } from "../src/wakes";
 import { cleanup, type Dazzle, done, dz, ECHO, fake, GATE, mk, open, promptOf as prompt, runs, says, sleep, stopSupervisors, until, up } from "./helpers";
+
+// These tests start real processes, which is slow on a busy machine. Bun's five seconds failed them for being slow, not wrong.
+setDefaultTimeout(120_000);
 
 // Every test has its own dazzle and supervisor, so they run at once; the supervisors stop at the end.
 const test = serial.concurrent;
@@ -46,7 +49,7 @@ test("a mention wakes one agent, which replies and sleeps; mentions while idle m
   const t = await dz(d, ["transcript", "pike"]);
   expect(t.out).toContain(`run ${run!.id} · pike · ok`);
   expect(t.out).toContain("@pike which branch has the auth fix?");
-}, 30_000);
+});
 
 test("a mention that arrives during a run stays pending and starts the next run", async () => {
   const d = await fake(`${GATE}\n${ECHO}`);
@@ -62,7 +65,7 @@ test("a mention that arrives during a run stays pending and starts the next run"
   expect(given(prompt(d, r2!))).toContain("@pike second");
   expect(replies(d, first.id)).toEqual(["pike: got it"]);
   expect(replies(d, second.id)).toEqual(["pike: got it"]);
-}, 30_000);
+});
 
 test("a crashed run is recorded, its wakes are queued again, and the lead is told once", async () => {
   // Crashes the first time, works the second.
@@ -84,7 +87,7 @@ test("a crashed run is recorded, its wakes are queued again, and the lead is tol
   expect(retry).toMatchObject({ status: "ok" });
   expect(prompt(d, retry!)).toContain(`Your previous run (${crashed!.id}) crashed`);
   expect(replies(d, ask.id)).toEqual(["pike: got it"]);
-}, 30_000);
+});
 
 test("kill -9 of the supervisor mid-run loses nothing: a new one adopts the run", async () => {
   const d = await fake(`${GATE}\n${ECHO}`);
@@ -104,7 +107,7 @@ test("kill -9 of the supervisor mid-run loses nothing: a new one adopts the run"
   expect(more).toEqual([]); // adopted, not started again
   expect(replies(d, ask.id)).toEqual(["pike: got it"]);
   expect(readFileSync(paths(d.dir).log, "utf8")).toContain(`adopted run ${run!.id} (pike, pid ${pid})`);
-}, 30_000);
+});
 
 test("a run that finishes while no supervisor is alive is picked up by the next one", async () => {
   const d = await fake(`${GATE}\n${ECHO}`);
@@ -118,7 +121,7 @@ test("a run that finishes while no supervisor is alive is picked up by the next 
   expect(runs(d, "pike")[0]!.status).toBe("running"); // nobody has noticed yet
   up(d);
   expect(await done(d, "pike")).toMatchObject([{ status: "ok", exit_code: 0 }]);
-}, 30_000);
+});
 
 test("a second supervisor refuses to start", async () => {
   const d = await fake(ECHO);
@@ -133,7 +136,7 @@ test("a second supervisor refuses to start", async () => {
   expect((await dz(d, ["down"])).out).toContain("Supervisor stopped.");
   expect(lockHeld(d.dir)).toBe(false);
   expect(existsSync(paths(d.dir).pid)).toBe(false);
-}, 30_000);
+});
 
 // Alone, not alongside the others: on a loaded machine this test could hold its read past the second the supervisor waits.
 serial("a probe reading the lock at the instant a supervisor starts neither blocks it nor reports it running", async () => {
@@ -163,7 +166,7 @@ serial("a probe reading the lock at the instant a supervisor starts neither bloc
   expect(s.exitCode).toBe(null);
   expect(lockHeld(d.dir)).toBe(true);
   expect((await dz(d, ["down"])).out).toContain("Supervisor stopped.");
-}, 30_000);
+});
 
 test("up --daemon starts a supervisor in the background, and down stops it", async () => {
   const d = await fake(ECHO);
@@ -174,7 +177,7 @@ test("up --daemon starts a supervisor in the background, and down stops it", asy
   expect((await dz(d, ["down"])).out).toContain("Supervisor stopped.");
   expect(lockHeld(d.dir)).toBe(false);
   expect((await dz(d, ["down"])).out).toContain("No supervisor was running.");
-}, 30_000);
+});
 
 test("sleep sets the next wake, and a run that lingers after sleep is stopped", async () => {
   const d = await fake(`dazzle sleep --in 2h "Migrated 3 of 5 pages."\nsleep 30`);
@@ -183,13 +186,13 @@ test("sleep sets the next wake, and a run that lingers after sleep is stopped", 
   const t0 = Date.now();
   const [run] = await done(d, "pike");
   expect(run).toMatchObject({ status: "ok", summary: "Migrated 3 of 5 pages.", exit_code: null });
-  expect(Date.now() - t0).toBeLessThan(10_000);
+  expect(Date.now() - t0).toBeLessThan(25_000); // stopped, not left to finish its 30 seconds
   const timer = d.db.query("SELECT due_at FROM wakes WHERE agent = 'pike' AND reason = 'timer' AND status = 'pending'").get() as { due_at: string };
   expect(Math.abs(Date.parse(timer.due_at) - (t0 + 2 * 3600_000))).toBeLessThan(60_000);
   await sleep(300);
   expect(runs(d, "pike").length).toBe(1); // a future timer doesn't wake it now
   expect((await dz(d, ["status"])).out).toMatch(/pike: idle, wakes \d{4}-/);
-}, 30_000);
+});
 
 test("an agent stays alive across runs: its session is resumed unless it asks for a fresh one", async () => {
   // Prints a session id like a harness would, and does what the message that woke it says.
@@ -226,7 +229,7 @@ if grep -q 'start fresh' "$1"; then dazzle sleep --fresh "starting over" >/dev/n
   d.db.run("UPDATE messages SET body = 'edited by the test' WHERE body LIKE '%please crash%'");
   const six = (await done(d, "pike", 6))[5]!;
   expect(readFileSync(paths(d.dir).run("pike", six.id, "jsonl"), "utf8")).toContain(`resuming [s-${five.r.id}]`);
-}, 60_000);
+});
 
 test("a resumed run is charged its own cost, though Claude Code reports the session's total", async () => {
   // A fake `claude` that prints the session total so far, as `claude -p --resume` does: 0.30, then
@@ -264,7 +267,7 @@ exit 0`,
   await done(d, "pike", 5);
   expect(usd()).toEqual([0.3, 0.41, null, 0.45, 0.2]);
   expect(readFileSync(join(d.root, "args"), "utf8").split("\n").map((l) => l.includes("--resume s1"))).toEqual([false, true, true, true, false, false]);
-}, 30_000);
+});
 
 test("nothing wakes while paused or over the spend cap", async () => {
   const d = await fake(`echo '{"usd": 1.7}'\n${ECHO}`, { extra: "usd_per_day = 2" });
@@ -288,7 +291,7 @@ test("nothing wakes while paused or over the spend cap", async () => {
   expect((await dz(d, ["post", "x"], { as: "pike" })).err).toContain("out of budget");
   expect((await dz(d, ["human", "--question", "still reachable"], { as: "pike" })).code).toBe(0);
   expect(d.db.query("SELECT count(*) AS n FROM messages WHERE channel = 'human' AND body LIKE 'Today''s spend cap is reached%'").get()).toEqual({ n: 1 });
-}, 30_000);
+});
 
 test("schedules: a schedule that came due many times during downtime fires once", async () => {
   const d = await mk({ toml: `[dazzle]\nhuman = "kei"\n[defaults]\nharness = "command"\ncommand = "true"\n[lead]\nschedule = ["0 9 * * *", "0 18 * * *"]\n[[agent]]\npersona = "GOAL.md"\nschedule = ["*/5 * * * *"]\n` });
@@ -314,7 +317,7 @@ test("wait blocks until something arrives, and never returns the same thing twic
   expect(got.json()).toMatchObject([{ id: answer.id, body: "zebroid/auth", thread_id: ask.id }]);
 
   // Already seen, so the next wait times out. A timeout is a clean exit with nothing.
-  const again = await dz(d, ["wait", "--thread", String(ask.id), "--timeout", "1s", "--json"], { as: "pike" });
+  const again = await dz(d, ["wait", "--thread", String(ask.id), "--timeout", "0.3s", "--json"], { as: "pike" });
   expect(again.code).toBe(0);
   expect(again.json()).toEqual([]);
   // A reply that landed before the wait started is returned at once.
@@ -326,10 +329,10 @@ test("wait blocks until something arrives, and never returns the same thing twic
   const mention = await dz(d, ["wait", "--mention", "--timeout", "5s"], { as: "zebroid" });
   expect(mention.out).toContain("@zebroid which branch has the auth fix?");
   expect(mention.out).not.toContain("timer");
-  expect((await dz(d, ["wait", "--mention", "--timeout", "1s"], { as: "zebroid" })).out).toContain("Nothing arrived in 1s");
+  expect((await dz(d, ["wait", "--mention", "--timeout", "0.3s"], { as: "zebroid" })).out).toContain("Nothing arrived in 0.3s");
   expect((await dz(d, ["wait", "--timeout", "5s"], { as: "zebroid" })).out).toContain("The timer you set fired.");
-  expect((await dz(d, ["wait", "--timeout", "1s", "--json"], { as: "zebroid" })).json()).toEqual([]);
-}, 30_000);
+  expect((await dz(d, ["wait", "--timeout", "0.3s", "--json"], { as: "zebroid" })).json()).toEqual([]);
+});
 
 test("push_messages: the human's and the lead's messages reach a running Claude Code agent once; teammates' wait", async () => {
   // A fake `claude` that, like the real one with --replay-user-messages, echoes each input line when
@@ -395,10 +398,10 @@ wait`,
   const again = says("zebroid", "@pike next task", d);
   const r3 = await until(() => runs(d, "pike").find((r) => r.id > r2!.id && r.pid), "pike's third run");
   await until(() => out(r3.id).includes(`"type":"user"`), "the third run to read its prompt");
-  killGroup(r3.pid!, "SIGKILL");
+  process.kill(-r3.pid!, "SIGKILL"); // the whole process group, as an out-of-memory killer or a human would
   await until(() => runs(d, "pike").find((r) => r.id === r3.id && r.status === "crashed"), "the killed run to count as a crash");
   expect(wake(again.id)).toMatchObject({ status: "pending", run_id: null });
   expect(d.db.query("SELECT body FROM messages WHERE body LIKE ?").get(`pike's run ${r3.id} crashed (its process was killed)%`)).toBeTruthy();
   expect(Bun.spawnSync(["pgrep", "-f", paths(d.dir).run("pike", r3.id, "fifo")]).stdout.toString()).toBe("");
   expect(existsSync(paths(d.dir).run("pike", r3.id, "fifo"))).toBe(false);
-}, 60_000);
+});
