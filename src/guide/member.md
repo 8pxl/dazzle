@@ -109,6 +109,11 @@ At the start of a run, the context lists why you woke and your unread mentions, 
   to act on.
 - **A mention that arrives while you're working doesn't interrupt you.** The
   footer reports it. If your run ends before you read it, it wakes you again.
+- **With `push_messages` on, the human's and the lead's messages reach you while
+  you work.** One arrives between tool calls, starting `[dazzle: message #ID]`.
+  Read it and act on it then: it may change or stop what you are doing. It counts
+  as read. Only Claude Code has this so far; on other harnesses they wait like
+  any other mention.
 - **`dazzle wait` blocks until something arrives for you and prints it.** With
   `--thread ID` it waits for a new message in that thread instead. If your shell
   stops the command before then, run it again. Nothing is lost.

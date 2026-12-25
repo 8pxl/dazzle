@@ -457,10 +457,11 @@ text = "Never add AI attribution: no Co-Authored-By trailers for Claude or any A
 
 ```ts
 interface Adapter {
-  command(o: { promptFile; sessionId?; model?; effort?; permissionMode?; command? }): string;  // a shell command
+  command(o: { promptFile; sessionId?; model?; effort?; permissionMode?; command?; live? }): string;  // a shell command
   env?: Record<string, string>;   // extra environment for the run
   strip?: RegExp;                 // supervisor variables that must not leak into the run
-  parse(line: string): { sessionId?; tokens?; usd?; sessionUsd?; text? } | null;  // one line of output
+  parse(line: string): { sessionId?; tokens?; usd?; sessionUsd?; text?; shown? } | null;  // one line of output
+  push?: { line(text): string; done: string };  // takes messages while it works (below)
   // usd is this run's cost; sessionUsd is the session's total so far, for harnesses that report only that
 }
 ```
@@ -470,6 +471,21 @@ job and is the same for all of them: `sh -c '<command> > runs/<id>.jsonl 2>&1;
 echo $? > runs/<id>.exit'`, detached, in its own process group. Because the
 output and the exit code land in files, any later supervisor can tell how a run
 ended.
+
+**Messages pushed into a running agent (`push_messages`, Claude Code only, off by
+default).** An adapter with `push` can take input while it works. The run reads
+its stdin from a FIFO, `runs/<id>.fifo`, which a small loop in the run's own
+shell fills from `runs/<id>.stdin`: the prompt as the first line, then whatever
+the supervisor appends. The loop ends when the output shows the turn's result,
+which closes the harness's input so it exits; it needs no supervisor to finish.
+Each tick the supervisor pushes the pending wakes of a running, not yet slept
+agent whose message is from the human or the lead (teammates' mentions wait as
+before). It sets the wake's `run_id` before writing the line, so nothing is
+pushed twice, and leaves it `pending`. Claude Code (`--input-format stream-json
+--replay-user-messages`) hands a message to the agent between tool calls and
+echoes it then; that echo, tagged `[dazzle: message #ID]`, consumes the wake as
+read by the run. A message pushed but never shown is still pending when the run
+ends, so the next run is woken for it. A crash requeues wakes as for any run.
 
 | Adapter | Status | Invocation |
 |---|---|---|

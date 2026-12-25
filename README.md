@@ -96,6 +96,7 @@ model = "opus"
 effort = "max"
 permission_mode = "bypassPermissions"
 workspace = "worktree"  # worktree | shared | private
+# push_messages = true  # Claude Code only: your and the lead's messages reach a working agent
 
 [lead]
 persona = "personas/lead.md"     # optional; there is a built-in lead persona
@@ -124,6 +125,7 @@ text = "Use semantic commits."
 | `model`, `effort` | defaults, lead, agent | Passed to the harness as they are. |
 | `permission_mode` | defaults, lead, agent | For Claude Code, its `--permission-mode`. For Codex, `bypassPermissions` turns approvals and the sandbox off; anything else is `--full-auto`. |
 | `workspace` | defaults, lead, agent | `worktree`: the agent's own git worktree and branch. `shared`: the project folder itself. `private`: an empty scratch folder. |
+| `push_messages` | defaults, lead, agent | `true` lets what you and the lead write to an agent reach it while it is working, between its steps, so it can stop or change course. Off unless set. Only Claude Code has it; other harnesses ignore it, and their messages wait for the next run. |
 | `command` | defaults, lead, agent | For the `command` harness: the command to run. `{prompt_file}`, `{model}` and `{session_id}` are filled in, and the prompt is also on standard input. |
 | `persona` | lead, agent | A Markdown file, relative to `.dazzle/`, that tells the agent who it is. |
 | `count` | agent | How many agents to create from this entry (default 1). |
