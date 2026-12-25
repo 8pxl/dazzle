@@ -46,6 +46,8 @@ test("posts wake the right people", async () => {
   expect(wakes(aside.id)).toEqual(["quagga:mention"]);
   const both = board.post(d.db, as("zebroid"), { replyTo: ask.id, body: "@quagga @pike review please" });
   expect(wakes(both.id)).toEqual(["pike:mention", "quagga:mention"]);
+  const self = board.post(d.db, as("zebroid"), { replyTo: ask.id, body: "@zebroid will do it" });
+  expect(wakes(self.id)).toEqual(["pike:reply"]); // mentioning only yourself is still a reply to the author
   const humanAside = board.post(d.db, human, { replyTo: ask.id, body: "@zebroid you take it" });
   expect(wakes(humanAside.id)).toEqual(["pike:reply", "quagga:human", "zebroid:mention"]);
 
