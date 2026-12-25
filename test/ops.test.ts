@@ -195,6 +195,7 @@ test("export gives the whole board as JSON or Markdown", async () => {
   expect(md).toContain("(claimed by pike) · tagged web-app\n\nMigrate the settings page");
   expect(md).toContain("> on it\n> \n> ```sh\n> make migrate\n> ```");
   expect(md.indexOf("## work")).toBeLessThan(md.indexOf("## log")); // the log comes last
+  expect(md).not.toContain("new mention"); // pike's reply is waiting for kei, but the footer stays out of the document
 }, 30_000);
 
 test("skill setup installs a stub that points at the guide, and remove deletes it", async () => {

@@ -523,9 +523,8 @@ const COMMANDS: Record<string, Cmd> = {
     async run(a) {
       const c = ctx();
       const { exportBoard, exportMarkdown } = await import("./export");
-      if (a.f.md && !json) return console.log(exportMarkdown(c.db, c.formula));
-      console.log(JSON.stringify(exportBoard(c.db, c.formula), null, 2));
-      machine = true;
+      machine = true; // a document, which the footer mustn't end up in
+      console.log(a.f.md && !json ? exportMarkdown(c.db, c.formula) : JSON.stringify(exportBoard(c.db, c.formula), null, 2));
     },
   },
   skill: {
