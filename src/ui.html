@@ -276,10 +276,14 @@ function inline(s) {
     .replace(/(^|[^\w@/.`-])@([a-z][a-z0-9_-]*)/gi, '$1<span class="at">@$2</span>')
     .replace(/(^|[\s(])#(\d+)\b/g, '$1<a href="#/m/$2">#$2</a>');
 }
-function prose(body) {
+// `wrapped` is for Markdown files such as the goal and personas, whose lines are broken to fit an
+// editor: a line break inside a paragraph is a space unless the next line starts a list item, a
+// heading or a table row. In messages every line break is kept.
+function prose(body, wrapped = false) {
+  const lines = (p) => (wrapped ? p.replace(/\n(?!\s*(?:[-*+] |\d+[.)] |#|\|))/g, " ") : p);
   return body
     .split("```")
-    .map((part, i) => (i % 2 ? `<pre>${esc(part.replace(/^[\w-]*\n/, "").replace(/\n$/, ""))}</pre>` : part.trim().split(/\n{2,}/).filter(Boolean).map((p) => `<p>${inline(p).replace(/\n/g, "<br>")}</p>`).join("")))
+    .map((part, i) => (i % 2 ? `<pre>${esc(part.replace(/^[\w-]*\n/, "").replace(/\n$/, ""))}</pre>` : part.trim().split(/\n{2,}/).filter(Boolean).map((p) => `<p>${inline(lines(p)).replace(/\n/g, "<br>")}</p>`).join("")))
     .join("");
 }
 
@@ -474,7 +478,7 @@ function teamFill() {
       <span class="c-spend meta muted right">${money(a.usd)}</span>
       ${a.about ? `<span class="c-about">${esc(a.about)}</span>` : ""}
     </div>`).join(""));
-  fill("goal", S.goal ? prose(S.goal) : '<p class="muted">No goal yet. The first <code>dazzle up</code> records GOAL.md as the goal.</p>');
+  fill("goal", S.goal ? prose(S.goal, true) : '<p class="muted">No goal yet. The first <code>dazzle up</code> records GOAL.md as the goal.</p>');
   fill("rules", S.rules.length ? S.rules.map((rule, i) => `<div class="row all sub"><span class="c-when meta muted">${pad(i + 1)}</span><span class="c-what">${esc(rule)}</span></div>`).join("") : '<p class="empty all">None. Add [[rule]] entries to dazzle.toml, then run <code>dazzle apply</code>.</p>');
 }
 
@@ -548,7 +552,7 @@ function agentFill(r, d) {
       <span class="c-last meta muted">${when(u.started_at)}</span>
       <span class="c-phone meta clip">${pad(u.id).padStart(4, "0")} · ${esc(u.status)} · ${took(u)}${u.usd != null ? ` · ${money(u.usd)}` : ""} · ${when(u.started_at)}</span>
     </a>`).join("") : '<p class="empty all">No runs yet.</p>');
-  fill("agent-persona", d.persona ? prose(d.persona) : '<p class="muted">No persona file.</p>');
+  fill("agent-persona", d.persona ? prose(d.persona, true) : '<p class="muted">No persona file.</p>');
 }
 
 function runFrame(r) {
