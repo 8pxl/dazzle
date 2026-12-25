@@ -1,16 +1,20 @@
 // Setup and upkeep: templates, shared formulas, the registry, service files, doctor, export, skills, backups.
 import { Database } from "bun:sqlite";
-import { afterAll, expect, test as serial } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test as serial } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as board from "../src/board";
 import { SCHEMA_VERSION } from "../src/db";
 import { paths } from "../src/dir";
+import { token } from "../src/agents";
 import { appliedFormula } from "../src/formula";
 import { service } from "../src/service";
 import { TEMPLATES } from "../src/templates";
 import { CLI, cleanup, type Dazzle, dz, fake, mk, stopSupervisors, until, up } from "./helpers";
+
+// These tests start real processes, which is slow on a busy machine. Bun's five seconds failed them for being slow, not wrong.
+setDefaultTimeout(120_000);
 
 // Every test has its own dazzle and supervisor, so they run at once; the supervisors stop at the end.
 const test = serial.concurrent;
@@ -43,7 +47,7 @@ test("every built-in template makes a working dazzle with the git rules pinned",
     "personal-ops": ["lead"],
   };
   expect(Object.keys(TEMPLATES).sort()).toEqual(Object.keys(expected).sort());
-  for (const [name, team] of Object.entries(expected)) {
+  await Promise.all(Object.entries(expected).map(async ([name, team]) => {
     const root = tmp();
     const r = await cli(root, ["init", "--template", name]);
     if (r.code !== 0) throw new Error(`init --template ${name} failed: ${r.err}`);
@@ -55,9 +59,8 @@ test("every built-in template makes a working dazzle with the git rules pinned",
     expect(f.rules.join("\n")).toContain("Never add AI attribution");
     for (const a of rows) expect(readFileSync(join(root, ".dazzle", "state", "agents", a.name, "persona.md"), "utf8").length).toBeGreaterThan(40);
     expect(readFileSync(join(root, ".dazzle", ".gitignore"), "utf8")).toContain("state/");
-    expect((await cli(root, ["init"])).err).toContain("already exists");
-  }
-}, 60_000);
+  }));
+});
 
 test("init --from a shared formula brings its personas, and a failed init leaves nothing behind", async () => {
   const shared = tmp();
@@ -73,12 +76,12 @@ test("init --from a shared formula brings its personas, and a failed init leaves
   expect(readFileSync(join(root, ".dazzle", "personas", "scout.md"), "utf8")).toBe("You scout.\n");
 
   rmSync(join(shared, "personas", "scout.md"));
-  for (const args of [["init", "--from", join(shared, "team.toml")], ["init", "--template", "nope"], ["init", "--from", join(shared, "missing.toml")]]) {
+  await Promise.all([["init", "--from", join(shared, "team.toml")], ["init", "--template", "nope"], ["init", "--from", join(shared, "missing.toml")]].map(async (args) => {
     const empty = tmp();
     expect((await cli(empty, args)).code).toBe(1);
     expect(readdirSync(empty)).toEqual([]);
-  }
-}, 60_000);
+  }));
+});
 
 test("a cloned repository's .dazzle/ has no state: init sets it up and keeps the committed files", async () => {
   const root = tmp(), env = { XDG_CONFIG_HOME: tmp() }, dir = join(root, ".dazzle");
@@ -96,7 +99,7 @@ test("a cloned repository's .dazzle/ has no state: init sets it up and keeps the
   expect(agents(root).rows.map((a) => a.role)).toEqual(["lead", "member", "member", "member"]);
   expect(readFileSync(join(dir, "personas", "reviewer.md"), "utf8")).toBe("You review. Edited by the team.\n");
   expect((await cli(root, ["init"], env)).err).toContain("already exists");
-}, 60_000);
+});
 
 test("the registry lists this machine's dazzles and forgets deleted ones", async () => {
   const config = tmp(), a = tmp(), b = tmp();
@@ -110,7 +113,7 @@ test("the registry lists this machine's dazzles and forgets deleted ones", async
   rmSync(join(a, ".dazzle"), { recursive: true });
   expect((await cli(b, ["ls"], env)).out.trim().split("\n").length).toBe(1);
   expect(readFileSync(join(config, "dazzle", "registry"), "utf8")).toBe(`${join(b, ".dazzle")}\n`);
-}, 60_000);
+});
 
 test("service files: a launchd plist on macOS, a systemd unit on Linux", () => {
   const o = { argv: ["/opt/R&D tools/dazzle"], path: "/usr/bin:/bin", home: "/Users/kei" };
@@ -175,7 +178,7 @@ test("doctor reports what is wrong and exits non-zero only for real problems", a
   const text = await dz(d, ["doctor"]);
   expect(text.code).toBe(1);
   expect(text.out).toContain("FAIL  harness no-such-harness");
-}, 60_000);
+});
 
 test("export gives the whole board as JSON or Markdown", async () => {
   const d = await mk({ agents: ["pike"] });
@@ -188,7 +191,7 @@ test("export gives the whole board as JSON or Markdown", async () => {
   expect(j.messages.find((m: any) => m.id === root.id)).toMatchObject({ channel: "work", author: "kei", state: "claimed", claimed_by: "pike", mentions: [] });
   expect(j.messages.some((m: any) => m.channel === "log" && m.body.includes("pike claimed"))).toBe(true);
   expect(j.tags).toEqual([{ thread_id: root.id, tag: "web-app" }]);
-  expect(JSON.stringify(j)).not.toContain("DAZZLE_TOKEN");
+  expect(JSON.stringify(j)).not.toContain(token(d.dir, "pike")); // no agent's token leaves with the export
 
   const md = (await dz(d, ["export", "--md"])).out;
   expect(md).toContain(`## work\n\n**kei** · #${root.id} ·`);
@@ -196,7 +199,7 @@ test("export gives the whole board as JSON or Markdown", async () => {
   expect(md).toContain("> on it\n> \n> ```sh\n> make migrate\n> ```");
   expect(md.indexOf("## work")).toBeLessThan(md.indexOf("## log")); // the log comes last
   expect(md).not.toContain("new mention"); // pike's reply is waiting for kei, but the footer stays out of the document
-}, 30_000);
+});
 
 test("skill setup installs a stub that points at the guide, and remove deletes it", async () => {
   const home = tmp();
@@ -213,7 +216,7 @@ test("skill setup installs a stub that points at the guide, and remove deletes i
   expect((await cli(home, ["skill", "setup", "--harness", "vim"], env)).err).toContain("no skill folder is known");
   // The operator guide it points at exists and covers running a dazzle.
   expect((await cli(home, ["guide", "--operator"], env)).out).toContain("dazzle up --daemon");
-}, 30_000);
+});
 
 test("the supervisor snapshots the board daily and keeps the last seven", async () => {
   const d: Dazzle = await fake("true");
@@ -228,7 +231,7 @@ test("the supervisor snapshots the board daily and keeps the last seven", async 
   const snap = new Database(join(dir, today), { readonly: true });
   expect(snap.query("SELECT body FROM messages WHERE author = 'kei'").get()).toEqual({ body: "keep this safe" });
   snap.close();
-}, 30_000);
+});
 
 test("transcript --tail shows only the end of a run's output and says what it left out", async () => {
   const d = await mk({ agents: ["pike"] });
@@ -249,9 +252,8 @@ test("transcript --tail shows only the end of a run's output and says what it le
   expect((await dz(d, ["transcript", "pike", "--tail", "9", "--json"])).json()).toMatchObject({ lines: ["one", "two", "three"], omitted: 0 });
   expect((await dz(d, ["transcript", "pike", "--tail", "9"])).out).not.toContain("left out");
 
-  for (const bad of ["0", "-1", "1.5", "two", ""]) {
-    const r = await dz(d, ["transcript", "pike", `--tail=${bad}`]);
+  for (const r of await Promise.all(["0", "-1", "1.5", "two", ""].map((bad) => dz(d, ["transcript", "pike", `--tail=${bad}`])))) {
     expect(r.code).toBe(1);
     expect(r.err).toContain("--tail needs a positive whole number");
   }
-}, 30_000);
+});

@@ -122,9 +122,9 @@ export function freshStart(db: Database, by: string, name: string, why: string):
 }
 
 /** Runs are process-group leaders, so this stops the harness and everything it started. */
-export function killGroup(pid: number, signal: NodeJS.Signals = "SIGTERM"): void {
+export function killGroup(pid: number): void {
   try {
-    process.kill(-pid, signal);
+    process.kill(-pid, "SIGTERM");
   } catch {}
 }
 

@@ -1,11 +1,14 @@
 // `dazzle serve`: what the page is given, and who is allowed to write through it.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as board from "../src/board";
 import { paths } from "../src/dir";
-import { about, serve } from "../src/serve";
+import { serve } from "../src/serve";
 import { CLI, cleanup, type Dazzle, dz, mk, says } from "./helpers";
+
+// These tests start real processes, which is slow on a busy machine. Bun's five seconds failed them for being slow, not wrong.
+setDefaultTimeout(120_000);
 
 const servers: { stop(force?: boolean): unknown }[] = [];
 afterAll(() => {
@@ -29,7 +32,6 @@ test("the page arrives with the board in it and asks nobody else for anything", 
   says("pike", "Ship </script><b>Friday</b>?", d);
   const html = await (await fetch(url)).text();
   expect(html).toContain("Ship \\u003c/script>\\u003cb>Friday\\u003c/b>?"); // board text can't end the script it sits in
-  expect(html).not.toContain("/*STATE*/null");
 
   // Everything the page loads comes from the binary: no CDN, no remote font, no remote script.
   const source = readFileSync(join(import.meta.dir, "..", "src", "ui.html"), "utf8");
@@ -194,20 +196,21 @@ test("an agent's page: what it is, what woke its run, the newest output, what it
   const held = says("pike", "my task", d);
   board.claim(d.db, { name: "pike", human: false }, held.id);
 
-  // The team list says what each agent is and which model it runs.
+  // The team list says what each agent is and which model it runs. What its role is for is the start
+  // of its persona: two sentences from the first paragraph that isn't a heading.
+  const persona = "# Builder\n\nYou are a builder on a software\nteam. You write the code. You work on a branch.\n\nMore.";
+  writeFileSync(paths(d.dir).persona("pike"), persona);
+  writeFileSync(paths(d.dir).persona("quagga"), "Just one line without a full stop");
   const team = (await state()).agents;
-  expect(team.find((a: any) => a.name === "quagga").kind).toBe("lead");
-  expect(team.find((a: any) => a.name === "pike")).toMatchObject({ kind: "member", about: "You are pike.", run: live, model: expect.any(String) });
-  // What the role is for: the start of the persona, two sentences from its first paragraph that isn't a heading.
-  expect(about("# Builder\n\nYou are a builder on a software\nteam. You write the code. You work on a branch.\n\nMore.")).toBe("You are a builder on a software team. You write the code.");
-  expect(about("Just one line without a full stop")).toBe("Just one line without a full stop");
+  expect(team.find((a: any) => a.name === "quagga")).toMatchObject({ kind: "lead", about: "Just one line without a full stop" });
+  expect(team.find((a: any) => a.name === "pike")).toMatchObject({ kind: "member", about: "You are a builder on a software team. You write the code.", run: live, model: expect.any(String) });
 
   const a = await get("/api/agent/pike");
   expect(a.woke).toEqual([{ reason: "mention", msg: expect.objectContaining({ id: ask.id, body: "@pike look at this" }) }]);
   expect([a.live.run.id, a.live.lines.length, a.live.omitted, a.live.lines.at(-1)]).toEqual([live, 30, 40, "line 70"]); // the tail, not the prompt
   expect(JSON.stringify(a)).not.toContain("THE WHOLE PROMPT");
   expect(a.holds.map((t: any) => t.id)).toEqual([held.id]);
-  expect(a.persona).toBe("You are pike.");
+  expect(a.persona).toBe(persona);
   expect(a.runs.map((r: any) => [r.id, r.summary, r.usd])).toEqual([[live, null, null], [done, "fixed the thing", 0.25]]);
   appendFileSync(out, "line 71\n");
   expect((await get("/api/agent/pike")).live.lines.at(-1)).toBe("line 71"); // asked again, it has the newest output

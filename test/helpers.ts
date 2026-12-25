@@ -107,7 +107,7 @@ export const says = (name: string, body: string, d: Dazzle, replyTo?: number) =>
 export const promptOf = (d: Dazzle, r: Run) => readFileSync(paths(d.dir).run(r.agent, r.id, "prompt"), "utf8");
 
 /** Poll until `fn` returns something truthy. */
-export async function until<T>(fn: () => T | Promise<T>, what: string, ms = 15_000): Promise<NonNullable<T>> {
+export async function until<T>(fn: () => T | Promise<T>, what: string, ms = 30_000): Promise<NonNullable<T>> {
   const end = Date.now() + ms;
   for (;;) {
     const v = await fn();

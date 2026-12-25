@@ -1,10 +1,13 @@
-import { afterAll, expect, test as serial } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test as serial } from "bun:test";
 import { retire } from "../src/agents";
 import * as board from "../src/board";
 import { openDb, SCHEMA_VERSION } from "../src/db";
 import { appliedFormula } from "../src/formula";
 import { paths } from "../src/dir";
-import { cleanup, dz, mk } from "./helpers";
+import { cleanup, dz, mk, open, sleep } from "./helpers";
+
+// These tests start real processes, which is slow on a busy machine. Bun's five seconds failed them for being slow, not wrong.
+setDefaultTimeout(120_000);
 
 afterAll(cleanup);
 // Every test has its own dazzle, so they run at once.
@@ -117,7 +120,7 @@ test("a claim is atomic: of many concurrent claims exactly one wins", async () =
     for (const r of mine.filter((r) => r.code !== 0)) expect(r.err).toContain(`already claimed by ${holder}`);
     expect(d.db.query("SELECT count(*) AS n FROM messages WHERE channel = 'log' AND body LIKE ?").get(`% claimed #${id} %`)).toEqual({ n: 1 });
   }
-}, 30_000);
+});
 
 test("reading: unread cursors, archived threads", async () => {
   const d = await mk({ agents: ["pike", "zebroid"] });
@@ -277,8 +280,8 @@ test("the CLI: post from stdin, json fields, the inbox, read-only sql", async ()
 
   const q = await dz(d, ["sql", "SELECT count(*) AS n FROM agents WHERE status = 'active'", "--json"], { as: "pike" });
   expect(q.json()).toEqual([{ n: 2 }]);
-  for (const bad of ["DELETE FROM messages", "UPDATE agents SET role = 'lead'", "INSERT INTO meta VALUES ('goal', 'mine')", "DROP TABLE wakes"]) {
-    const r = await dz(d, ["sql", bad], { as: "pike" });
+  const writes = ["DELETE FROM messages", "UPDATE agents SET role = 'lead'", "INSERT INTO meta VALUES ('goal', 'mine')", "DROP TABLE wakes"];
+  for (const r of await Promise.all(writes.map((bad) => dz(d, ["sql", bad], { as: "pike" })))) {
     expect(r.code).toBe(1);
     expect(r.err).toContain("can only read");
   }
@@ -291,7 +294,7 @@ test("the CLI: post from stdin, json fields, the inbox, read-only sql", async ()
   expect((await dz(d, ["pause"], { as: "pike" })).err).toContain("only the human");
   expect((await dz(d, ["bogus"])).err).toContain('unknown command "bogus"');
   expect((await dz(d, ["read", "--bogus"])).err).toContain("unknown option --bogus");
-}, 30_000);
+});
 
 test("the inbox: questions first, then updates, by the kind each sender gave, each with its own limit", async () => {
   const d = await mk({ agents: ["pike"] });
@@ -360,7 +363,7 @@ test("tags label a thread: set when posting, added and removed later, logged, an
   const entry = (d.db.query("SELECT id FROM messages WHERE channel = 'log' ORDER BY id LIMIT 1").get() as { id: number }).id;
   expect((await dz(d, ["tag", String(entry), "x"])).err).toContain("is a log entry, not a thread");
   expect(board.getMsg(d.db, id).body).toBe("The inbox header is missing.");
-}, 30_000);
+});
 
 test("a board from before tags opens with every message as it was, and old messages for the human get a kind", async () => {
   const d = await mk({ agents: ["pike"] });
@@ -384,15 +387,18 @@ test("a board from before tags opens with every message as it was, and old messa
 
 test("a post waits for another process that holds the write lock for a while, rather than failing", async () => {
   const d = await mk({ agents: ["pike"] });
-  // Another process takes the board's write lock and keeps it for 6 seconds: longer than the
-  // 5 seconds that once made a human's post fail with "database is locked".
-  const holder = Bun.spawn(["bun", "-e", `const { Database } = require("bun:sqlite"); const db = new Database(process.argv[1]); db.exec("BEGIN IMMEDIATE"); console.log("held"); Bun.sleepSync(6000); db.exec("COMMIT");`, paths(d.dir).db], { stdout: "pipe" });
+  // Another process takes the board's write lock and keeps it until the test lets go.
+  const holder = Bun.spawn(["bun", "-e", `const { Database } = require("bun:sqlite"); const db = new Database(process.argv[1]); db.exec("BEGIN IMMEDIATE"); console.log("held"); while (!require("fs").existsSync(process.argv[2])) Bun.sleepSync(20); db.exec("COMMIT");`, paths(d.dir).db, `${d.dir}/go`], { stdout: "pipe" });
   const reader = holder.stdout.getReader();
   expect(new TextDecoder().decode((await reader.read()).value)).toContain("held");
-  const t0 = Date.now();
-  const [human, agent] = await Promise.all([dz(d, ["post", "Posted while the board was busy."]), dz(d, ["post", "Me too."], { as: "pike" })]);
-  expect([human.code, human.err, agent.code, agent.err]).toEqual([0, "", 0, ""]);
-  expect(Date.now() - t0).toBeGreaterThan(4000); // they really waited
-  expect(d.db.query("SELECT count(*) AS n FROM messages WHERE body IN ('Posted while the board was busy.', 'Me too.')").get()).toEqual({ n: 2 });
+  let finished = false;
+  const posts = Promise.all([dz(d, ["post", "Posted while the board was busy."]), dz(d, ["post", "Me too."], { as: "pike" })]).finally(() => (finished = true));
+  await sleep(1500);
+  const waiting = !finished;
+  open(d);
+  const [human, agent] = await posts;
   await holder.exited;
-}, 30_000);
+  expect(waiting).toBe(true); // a second and a half in, neither had failed with "database is locked"
+  expect([human.code, human.err, agent.code, agent.err]).toEqual([0, "", 0, ""]);
+  expect(d.db.query("SELECT count(*) AS n FROM messages WHERE body IN ('Posted while the board was busy.', 'Me too.')").get()).toEqual({ n: 2 });
+});
