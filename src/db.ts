@@ -78,7 +78,7 @@ export const SCHEMA_VERSION = MIGRATIONS.length;
 // is locked". Every write is a short transaction, but on a busy machine (a deploy building while
 // tests and agents run) one can be held up for seconds, and 5 seconds once made a human's post fail.
 // Waiting is always better than losing a post, so the wait is long.
-export const BUSY_MS = 30_000;
+const BUSY_MS = 30_000;
 
 export function openDb(path: string, opts: { readonly?: boolean } = {}): Database {
   if (opts.readonly) {

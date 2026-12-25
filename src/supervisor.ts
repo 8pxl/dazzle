@@ -31,10 +31,12 @@ const pushedText = (m: Pushed, human: string) =>
  * loop in the run's own shell fills from the input file: the prompt, then each line the supervisor
  * appends. The loop ends when the output shows the turn is over, which closes the harness's input
  * so it exits. Everything is in the run's process group, so the run needs no supervisor to finish.
+ * The loop starts once both ends of the FIFO are open, and removes it then: however the run ends,
+ * nothing is left behind.
  */
 const liveShell = (cmd: string, input: string, fifo: string, out: string, exit: string, done: string) =>
-  `rm -f ${fifo}; mkfifo ${fifo} || { echo 1 > ${exit}; exit; }
-(n=0; while :; do
+  `mkfifo ${fifo} || { echo 1 > ${exit}; exit; }
+(rm -f ${fifo}; n=0; while :; do
   t=$(($(wc -l < ${input})))
   if [ "$t" -gt "$n" ]; then tail -n +$((n + 1)) ${input} | head -n $((t - n)); n=$t; fi
   tail -c 1000000 ${out} 2>/dev/null | grep -Eq ${shq(done)} && break
@@ -42,7 +44,7 @@ const liveShell = (cmd: string, input: string, fifo: string, out: string, exit: 
 done) > ${fifo} &
 feed=$!
 ${cmd} > ${out} 2>&1; code=$?
-kill $feed 2>/dev/null; rm -f ${fifo}
+kill $feed 2>/dev/null
 echo $code > ${exit}`;
 
 const alive = (pid: number) => {
@@ -200,7 +202,6 @@ export class Supervisor {
       this.ingest(r); // what it wrote between the first read and its exit, such as its cost
       const code = existsSync(exitFile) ? Number(readFileSync(exitFile, "utf8")) : null;
       this.offsets.delete(r.id);
-      rmSync(this.p.run(r.agent, r.id, "fifo"), { force: true }); // a killed live run's shell never got to remove it
       // A run that said goodbye with `dazzle sleep` ended well however its process exited.
       if (r.slept_at || code === 0) {
         this.db.run("UPDATE runs SET status = 'ok', ended_at = ?, exit_code = ? WHERE id = ? AND status = 'running'", [now(), code, r.id]);

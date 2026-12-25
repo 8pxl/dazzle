@@ -396,7 +396,7 @@ wait`,
   rmSync(flag("finish"));
   const again = says("zebroid", "@pike next task", d);
   const r3 = await until(() => runs(d, "pike").find((r) => r.id > r2!.id && r.pid), "pike's third run");
-  await until(() => out(r3.id).includes("s1"), "the third run to start reading");
+  await until(() => out(r3.id).includes(`"type":"user"`), "the third run to read its prompt");
   killGroup(r3.pid!, "SIGKILL");
   await until(() => runs(d, "pike").find((r) => r.id === r3.id && r.status === "crashed"), "the killed run to count as a crash");
   expect(wake(again.id)).toMatchObject({ status: "pending", run_id: null });
