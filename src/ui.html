@@ -474,16 +474,20 @@ const pages = new Map(); // API path -> { at, rev, data }, for the agent, run an
 const pageOf = (r) =>
   r.view === "agent" ? `/api/agent/${encodeURIComponent(r.name)}` : r.view === "run" ? `/api/run/${r.id}` : r.view === "index" && r.q ? `/api/search?${searchKey(r)}` : "";
 const running = (r, d) => (r.view === "agent" ? !!d.live : d.run && d.run.status === "running");
+/** A run's output from what the page `had` and an answer with only the lines after the first `from`; without `from` the answer is whole. */
+const joined = (had, t) => (t.from == null ? t : { ...t, lines: [...had.lines.slice(t.omitted - had.omitted, t.from - had.omitted), ...t.lines] });
 let fetching = "";
 async function fetchPage(path) {
   if (fetching === path) return;
   fetching = path;
-  const rev = S.rev;
+  const rev = S.rev, had = (pages.get(path) || {}).data || {}, out = had.live || had; // an agent's page has its run's output in `live`
   let data;
   try {
-    const res = await fetch(path);
+    const res = await fetch(out.have ? `${path}?have=${out.have}` : path);
     data = await res.json();
     if (!res.ok) data = { error: data.error || "Not found." };
+    else if (data.live) data.live = joined(out, data.live);
+    else if (data.run) data = joined(out, data);
   } catch {
     data = { error: "Could not reach dazzle serve." };
   }

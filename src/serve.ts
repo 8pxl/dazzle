@@ -105,7 +105,7 @@ function notes(dir: string, name: string): { file: string; text: string }[] {
 }
 
 /** One agent: what it is doing now and what woke it, the threads it holds, its persona, notes and runs. */
-function agent(db: Database, dir: string, name: string) {
+function agent(db: Database, dir: string, name: string, have: string | null) {
   const a = getAgent(db, name) ?? fail(`no agent named ${name}`);
   const now = team(db, dir).find((r) => r.name === name) ?? null;
   const woke = now?.run
@@ -117,7 +117,7 @@ function agent(db: Database, dir: string, name: string) {
   const persona = paths(dir).persona(name);
   return {
     name, status: a.status, now, woke,
-    live: now?.run ? follow(db, dir, now.run, 30) : null,
+    live: now?.run ? follow(db, dir, now.run, 30, have) : null,
     holds: board.read(db, { name, human: false }, { state: "mine", limit: 100 }).msgs,
     persona: existsSync(persona) ? readFileSync(persona, "utf8") : "",
     notes: notes(dir, name),
@@ -163,10 +163,11 @@ export function serve(dir: string, o: { port: number; host: string }) {
           const m = url.pathname.match(/^\/api\/thread\/(\d+)$/);
           if (m) return json(thread(db, Number(m[1])));
           if (url.pathname === "/api/search") return json(search(db, url.searchParams));
+          const have = url.searchParams.get("have"); // the output lines the page already holds
           const who = url.pathname.match(/^\/api\/agent\/([a-z][a-z0-9_-]*)$/);
-          if (who) return json(agent(db, dir, who[1]!));
+          if (who) return json(agent(db, dir, who[1]!, have));
           const run = url.pathname.match(/^\/api\/run\/(\d+)$/);
-          if (run) return json(follow(db, dir, Number(run[1]), 300));
+          if (run) return json(follow(db, dir, Number(run[1]), 300, have));
           return new Response("not found", { status: 404 });
         }
         if (req.method !== "POST") return new Response("method not allowed", { status: 405 });

@@ -33,8 +33,8 @@ export function transcript(db: Database, dir: string, target: string, tail?: num
   return tail ? { ...t, lines: lines.slice(-tail), omitted: Math.max(lines.length - tail, 0) } : t;
 }
 
-/** How far a log has been read: `at` is the start of its unfinished line, `mark` the bytes just before it. */
-type Read = { at: number; mark: Buffer; count: number; last: string[] };
+/** How far a log has been read: `at` is the start of its unfinished line, `mark` the bytes just before it. `id` is new each time a log is read from the start. */
+type Read = { id: string; at: number; mark: Buffer; count: number; last: string[] };
 const KEEP = 300, MARK = 256, LOGS = 8;
 const reads = new Map<string, Read>(); // by file, the one asked for longest ago first
 
@@ -43,8 +43,12 @@ const reads = new Map<string, Read>(); // by file, the one asked for longest ago
  * the same as `transcript` gives, but only what the log gained since the last time is read. If the
  * bytes before that point are not the ones seen then, it is another log, and is read from the start.
  * Remembers the last KEEP lines of the LOGS logs asked for most recently, and nothing else.
+ *
+ * Each answer carries `have`, which names the reading and the finished lines the page then holds. Sent
+ * back with the next question, it gets only the lines after those, and `from`, how many finished lines
+ * came before them. Any doubt (another reading, or fewer lines left out than before) gets every line and no `from`.
  */
-export function follow(db: Database, dir: string, id: number, tail: number): { run: Run; lines: string[]; omitted: number } {
+export function follow(db: Database, dir: string, id: number, tail: number, have?: string | null): { run: Run; lines: string[]; omitted: number; have?: string; from?: number } {
   const run = (db.query("SELECT * FROM runs WHERE id = ?").get(id) as Run | null) ?? fail(`no run with ID ${id}`);
   const file = paths(dir).run(run.agent, run.id, "jsonl"), text = reader(run);
   if (!existsSync(file)) return { run, lines: [], omitted: 0 };
@@ -56,7 +60,7 @@ export function follow(db: Database, dir: string, id: number, tail: number): { r
     };
     let r = reads.get(file), buf = r && from(r.at - r.mark.length);
     if (!r || !buf?.subarray(0, r.mark.length).equals(r.mark)) {
-      r = { at: 0, mark: Buffer.alloc(0), count: 0, last: [] };
+      r = { id: crypto.randomUUID(), at: 0, mark: Buffer.alloc(0), count: 0, last: [] };
       buf = from(0);
     }
     const start = r.mark.length, last = [...r.last];
@@ -68,11 +72,14 @@ export function follow(db: Database, dir: string, id: number, tail: number): { r
       if (last.push(t) > KEEP) last.shift();
     }
     reads.delete(file);
-    reads.set(file, { at: r.at + pos - start, mark: Buffer.from(buf.subarray(Math.max(pos - MARK, 0), pos)), count, last });
+    reads.set(file, { id: r.id, at: r.at + pos - start, mark: Buffer.from(buf.subarray(Math.max(pos - MARK, 0), pos)), count, last });
     if (reads.size > LOGS) reads.delete(reads.keys().next().value!);
     const half = text(buf.toString("utf8", pos)); // the line still being written counts only for this answer
-    const lines = half ? [...last, half] : last;
-    return { run, lines: lines.slice(-tail), omitted: Math.max(count + (half ? 1 : 0) - tail, 0) };
+    const lines = (half ? [...last, half] : last).slice(-tail), omitted = Math.max(count + (half ? 1 : 0) - tail, 0);
+    const answer = { run, omitted, have: `${r.id}.${omitted}.${count}` };
+    const [reading, left, held] = have?.split(".") ?? [];
+    if (reading !== r.id || !(Number(left) <= omitted)) return { ...answer, lines };
+    return { ...answer, lines: lines.slice(Math.max(Number(held) - omitted, 0)), from: Number(held) };
   } finally {
     closeSync(fd);
   }
