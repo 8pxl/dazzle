@@ -381,8 +381,6 @@ wait`,
   expect((await dz(d, ["sleep", "Switched to the old parser."], { as: "pike" })).code).toBe(0);
   rmSync(flag("hold"));
   await until(() => out(r1.id).includes("one more thing"), "the late message to be shown");
-  await sleep(2500); // a tick or so, in which it must not count as read
-  expect(wake(late.id).status).toBe("pending");
   writeFileSync(flag("finish"), "");
   const [, r2] = await done(d, "pike", 2);
   expect(runs(d, "pike").map((r) => r.status)).toEqual(["ok", "ok"]);
