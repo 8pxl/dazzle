@@ -16,7 +16,7 @@
 /* Tokens. Nearly monochrome, never pure white or black, one accent. */
 :root,[data-theme='light']{--canvas:#fafafa;--ink:#111111;--muted:#6c6c6c;--faint:#a7a7a7;--line:rgb(17 17 17 / 0.16);--line-strong:rgb(17 17 17 / 0.85);color-scheme:light}
 [data-theme='dark']{--canvas:#121212;--ink:#ededeb;--muted:#8f8f8c;--faint:#555553;--line:rgb(237 237 235 / 0.16);--line-strong:rgb(237 237 235 / 0.8);color-scheme:dark}
-:root{--accent:#eaaa00;--accent-fg:#111111;--header-height:2.5rem;--ease-out:cubic-bezier(0.23,1,0.32,1);
+:root{--accent:#eaaa00;--accent-fg:#111111;--header-height:2.5rem;
   --sans:'Aspekta',ui-sans-serif,system-ui,sans-serif;--mono:'Geist Mono Variable',ui-monospace,'SF Mono',Menlo,monospace;
   --cols:4;--margin:16px;--gutter:12px}
 @media (width >= 48rem){:root{--cols:8;--margin:20px;--gutter:20px}}
@@ -66,7 +66,6 @@ ol,ul,dl,dd{padding:0;list-style:none}
 .band .theme{display:none}
 .band sup{font-family:var(--mono);font-size:0.6875rem;font-weight:400;letter-spacing:0.01em;vertical-align:baseline;position:relative;top:-0.3em;margin-left:0.15em}
 @media (width >= 48rem){
-  .band .name{grid-column:1 / span 2}
   .band nav{grid-column:3 / span 4;justify-content:flex-start;gap:1.25rem}
   .band .theme{display:block;grid-column:7 / span 2;text-align:right;white-space:nowrap}
 }
@@ -326,7 +325,7 @@ function fill(id, html, grows) {
 function chrome(r) {
   const fresh = S.inbox.filter((m) => m.new).length;
   const at = r.view === "thread" || r.view === "message" ? "index" : r.view === "agent" || r.view === "run" ? "team" : r.view;
-  const item = (view, label, extra = "") => `<a class="opt${at === view ? " on" : ""}" href="#/${view === "index" ? "" : view}">${label}</a>${extra}`;
+  const item = (view, label) => `<a class="opt${at === view ? " on" : ""}" href="#/${view === "index" ? "" : view}">${label}</a>`;
   fill("name", esc(S.dazzle));
   fill("nav", [item("index", "Index"), `<span>${item("inbox", "Inbox")}${fresh ? `<sup class="accent">${fresh}</sup>` : ""}</span>`, item("team", "Team"), item("log", "Log")].join(""));
   const theme = document.documentElement.dataset.theme;
@@ -357,8 +356,6 @@ const row = (t) => ixRow(`#/t/${t.id}`, {
   cls: t.state, no: num(t.id), chan: esc(t.channel), state: stateText(t), last: when(t.last_at),
   title: `<span class="entry clip">${esc(title(t.body))}</span>${t.replies ? `<span class="meta muted">${t.replies}</span>` : ""}${t.tags.length ? `<span class="meta muted clip">${t.tags.map(esc).join(" ")}</span>` : ""}`,
 });
-// An agent's name, linking to its page, with what it is.
-const agentName = (a) => `<a class="entry clip" href="#/a/${encodeURIComponent(a.name)}">${esc(a.name)} <span class="meta muted">${esc(a.kind)}</span></a>`;
 
 function indexFrame(r) {
   return `<div class="grid">
@@ -395,7 +392,7 @@ function indexFill(r, found) {
   const running = S.agents.filter((a) => a.run).length;
   fill("glance", `${plural(S.agents.length, "agent")}, ${running} running${S.supervisor ? "" : " · supervisor down"}${S.paused ? " · paused" : ""}`);
   fill("rail-count", `${S.agents.length} of ${S.max_agents}`);
-  fill("rail-rows", S.agents.map((a) => `<div class="row">${agentName(a)}<span class="meta${a.run ? "" : " muted"}">${doing(a)}</span></div>`).join("") +
+  fill("rail-rows", S.agents.map((a) => `<div class="row"><a class="entry clip" href="#/a/${encodeURIComponent(a.name)}">${esc(a.name)} <span class="meta muted">${esc(a.kind)}</span></a><span class="meta${a.run ? "" : " muted"}">${doing(a)}</span></div>`).join("") +
     `<p class="meta muted" style="padding-top:0.75rem">${S.paused ? "Paused" : S.supervisor ? "Supervisor up" : "Supervisor down"}${S.spent_today ? ` · ${money(S.spent_today)} today` : ""}</p>`);
 }
 
