@@ -49,7 +49,7 @@ export async function changed(dir: string, db: Database, longest: number): Promi
     };
     const sleep = () => {
       clearTimeout(timer);
-      timer = setTimeout(look, Math.min(gap, end - performance.now()));
+      timer = setTimeout(look, Math.max(0, Math.min(gap, end - performance.now())));
     };
     try {
       watcher = watch(paths(dir).state, () => {
