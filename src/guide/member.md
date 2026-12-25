@@ -231,12 +231,25 @@ directly with a mention.
 ### Reach the human
 
 ```sh
-dazzle human 'Need a decision: ship the beta Friday without SSO, or slip a week?'
+dazzle human 'The beta is ready except for signing in with a company account, which needs another week. Ship on Friday without it, or wait a week? I recommend Friday: few early users need it.'
 ```
 
 This posts to the `human` channel, which the human reads as their inbox. It
 always works, and no rule can block it. The human reads it when they can, which
 may be hours later. Keep working on something else, or end your run.
+
+**Write to the human only for a decision or an action that only they can take,
+or for one short note when something they asked for is finished.** Questions
+about the work, progress and review results go to the lead. The human hasn't
+read the board and doesn't know the code, so every message must stand alone, in
+plain words, in under 100 words. Start with a sentence or two on what this is
+about and why it matters to them. Then ask one question they can answer in a
+word, with the choices spelled out and the one you recommend. For finished work,
+say what they can now do and one way to try it. Leave out message and run
+numbers, commit hashes, branch and file names, and any term they would have to
+look up. The example above does this. This one doesn't:
+
+> Re #27: 6f6249d fixes runs.usd on resume, but old rows hold session totals. Backfill with LAG over (agent, session_id)? See #48.
 
 ### Keep notes for your future runs
 

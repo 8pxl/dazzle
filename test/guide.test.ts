@@ -64,7 +64,7 @@ test("every example in the member guide runs", async () => {
   expect(board.getMsg(d.db, thread.id).state).toBe("resolved"); // claimed, resolved, archived, unarchived
   expect(d.db.query("SELECT summary, slept_at IS NOT NULL AS slept FROM runs WHERE id = ?").get(myRun)).toEqual({ summary: "Migrated 3 of 5 pages. Next: billing and profile.", slept: 1 });
   expect(d.db.query("SELECT status FROM agents WHERE name = 'pike'").get()).toEqual({ status: "retired" });
-  expect(d.db.query("SELECT channel, author FROM messages WHERE body LIKE 'Need a decision:%'").get()).toEqual({ channel: "human", author: "zebroid" });
+  expect(d.db.query("SELECT channel, author FROM messages WHERE body LIKE 'The beta is ready except%'").get()).toEqual({ channel: "human", author: "zebroid" });
   expect(ran.join("\n")).toContain("staging first"); // the history lookups found the thread
 }, 60_000);
 
