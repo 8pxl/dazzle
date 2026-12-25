@@ -59,8 +59,11 @@ kept, and you steer through the goal and your pinned rules.
   are built in, so there are no npm runtime dependencies.
 - **Distribution:** `bun run build` (`bun build --compile`) produces one binary,
   `dist/dazzle`. There is no npm package or Homebrew tap.
-- **No message broker, no fs watchers.** The supervisor polls SQLite every ~2s.
-  `dazzle wait` polls every ~1s. Polling is boring and survives everything.
+- **No message broker.** The supervisor polls SQLite every ~2s and `dazzle wait`
+  every ~1s. Polling is boring and survives everything. A file watcher on
+  `state/` only makes them look sooner (`src/notice.ts`): within about 50 ms of
+  a commit or a run's end, and at most 20 times a second. Where it misses
+  something or can't be had, the polling still finds it.
 - **Cron:** an in-house 5-field parser (~60 lines), not a library.
 - **Web app:** `dazzle serve` is one HTML file with its CSS and JavaScript inline
   and two embedded fonts, on `Bun.serve`, reading and writing through the same
@@ -85,6 +88,7 @@ dazzle carries on. Delete it and the dazzle is gone.
   state/
     board.db           # agents, messages, wakes, runs, cursors, meta
     secret             # per-dazzle secret that agent tokens are derived from
+    nudge              # rewritten as each run ends, so that the supervisor looks at once
     bin/dazzle         # shim on every agent's PATH, pointing at the running build
     agents/<name>/
       persona.md       # copied from the formula, or written by the lead on hire
@@ -269,7 +273,8 @@ A row goes into `wakes` when:
 5. a notice the lead must see: a teammate's first crash in a row, spend at 80%
    of the day's cap, or a changed goal you accepted (§10)
 
-On each supervisor tick:
+On each supervisor tick, which comes when the board changes, a run ends or a
+wake falls due, and every 2 seconds anyway:
 
 - **The agent is idle:** merge its pending wakes and start a run.
 - **The agent is blocked in `dazzle wait`:** that command sees the new message and returns it.
@@ -469,6 +474,7 @@ src/
   cron.ts         5-field parser + next-fire
   time.ts         durations, clock times, display
   supervisor.ts   tick loop, spawn, adopt, crash recovery, pushed messages, backups
+  notice.ts       wait until the board has changed, for the supervisor and `wait`
   prompt.ts       preamble + wake packet assembly
   transcript.ts   readable view of run logs
   adapters/       claude-code.ts  command.ts  codex.ts  index.ts
