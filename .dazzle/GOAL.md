@@ -41,6 +41,7 @@ of working together.
 - Each one ends with an update for the human: what was tried, what happened,
   and what was done with it.
 
-How to choose and run them is the team's own business. The limits, for now: one
-at a time, at most three a day, and what the human asked for always comes
-first.
+How to choose and run them is the team's own business. There is no fixed number:
+several can run at once, and as many in a day as are worth what they cost. The
+lead keeps count of what they cost and what they produced, and slows down when
+they stop paying off. What the human asked for always comes first.
