@@ -2,15 +2,17 @@
 // One HTML file, two fonts, a handful of JSON routes. Everything it shows comes through the same
 // board functions the CLI uses.
 import type { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
-import { roster } from "./agents";
+import { existsSync, readFileSync } from "node:fs";
+import { basename } from "node:path";
+import { getAgent, roster } from "./agents";
 import * as board from "./board";
 import { getMeta, openDb } from "./db";
 import { Fail, fail, paths } from "./dir";
 import aspekta from "./fonts/AspektaVF.woff2" with { type: "file" };
 import geistMono from "./fonts/GeistMono.woff2" with { type: "file" };
-import { appliedFormula } from "./formula";
+import { agentConf, appliedFormula } from "./formula";
 import { supervisorPid } from "./supervisor";
+import { transcript } from "./transcript";
 import page from "./ui.html" with { type: "text" };
 import { spentToday } from "./wakes";
 
@@ -51,7 +53,7 @@ function state(db: Database, dir: string, rev = revision(db, dir)) {
     usd_per_day: f.usd_per_day ?? null,
     goal: getMeta(db, "goal"),
     rules: f.rules,
-    agents: roster(db),
+    agents: team(db),
     threads: board.read(db, human, { state: "any", all: true, limit: 500 }).msgs,
     inbox: board.inbox(db, false, 200),
     log: board.read(db, human, { channel: "log", limit: 200 }).msgs,
@@ -59,6 +61,41 @@ function state(db: Database, dir: string, rev = revision(db, dir)) {
 }
 
 const thread = (db: Database, id: number) => board.read(db, { name: "", human: true }, { thread: id, limit: 5000 }).msgs;
+
+/** The roster, with what each agent is (lead, or its persona's name, such as builder) and its model. */
+function team(db: Database) {
+  const f = appliedFormula(db);
+  return roster(db).map((r) => {
+    const a = getAgent(db, r.name)!;
+    return { ...r, kind: a.role === "lead" ? "lead" : a.persona_path ? basename(a.persona_path, ".md") : "member", model: agentConf(f, a).model ?? "" };
+  });
+}
+
+/** A run's output as `dazzle transcript --tail` gives it, without the prompt. */
+function output(db: Database, dir: string, run: number, tail: number) {
+  const { prompt: _, ...t } = transcript(db, dir, String(run), tail);
+  return t;
+}
+
+/** One agent: what it is doing now and what woke it, the threads it holds, its persona and its runs. */
+function agent(db: Database, dir: string, name: string) {
+  const a = getAgent(db, name) ?? fail(`no agent named ${name}`);
+  const now = team(db).find((r) => r.name === name) ?? null;
+  const woke = now?.run
+    ? (db.query("SELECT reason, source_msg FROM wakes WHERE run_id = ? ORDER BY id").all(now.run) as { reason: string; source_msg: number | null }[]).map((w) => ({
+        reason: w.reason,
+        msg: w.source_msg ? board.getMsg(db, w.source_msg) : null,
+      }))
+    : [];
+  const persona = paths(dir).persona(name);
+  return {
+    name, status: a.status, now, woke,
+    live: now?.run ? output(db, dir, now.run, 30) : null,
+    holds: board.read(db, { name, human: false }, { state: "mine", limit: 100 }).msgs,
+    persona: existsSync(persona) ? readFileSync(persona, "utf8") : "",
+    runs: db.query("SELECT id, status, started_at, ended_at, usd, summary FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 100").all(name),
+  };
+}
 
 // The page's own thread filters: every state but archived, or one state. Like the index, it lists
 // threads, so log entries (which repeat thread titles) are left out.
@@ -98,6 +135,10 @@ export function serve(dir: string, o: { port: number; host: string }) {
           const m = url.pathname.match(/^\/api\/thread\/(\d+)$/);
           if (m) return json(thread(db, Number(m[1])));
           if (url.pathname === "/api/search") return json(search(db, url.searchParams));
+          const who = url.pathname.match(/^\/api\/agent\/([a-z][a-z0-9_-]*)$/);
+          if (who) return json(agent(db, dir, who[1]!));
+          const run = url.pathname.match(/^\/api\/run\/(\d+)$/);
+          if (run) return json(output(db, dir, Number(run[1]), 300));
           return new Response("not found", { status: 404 });
         }
         if (req.method !== "POST") return new Response("method not allowed", { status: 405 });

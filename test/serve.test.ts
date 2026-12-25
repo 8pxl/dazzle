@@ -1,8 +1,9 @@
 // `dazzle serve`: what the page is given, and who is allowed to write through it.
 import { afterAll, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import * as board from "../src/board";
+import { paths } from "../src/dir";
 import { serve } from "../src/serve";
 import { CLI, cleanup, type Dazzle, dz, mk, says } from "./helpers";
 
@@ -161,4 +162,47 @@ test("the command listens on this machine only unless told otherwise, and only f
   const asAgent = await dz(d, ["serve", "--port", "0"], { as: "pike" });
   expect(asAgent.code).toBe(1);
   expect(asAgent.err).toContain("only the human");
+});
+
+test("an agent's page: what it is, what woke its run, the newest output, what it holds, its persona and runs", async () => {
+  const { d, url, state } = await open();
+  const get = async (path: string) => {
+    const res = await fetch(url + path);
+    return { status: res.status, ...((await res.json()) as any) };
+  };
+  const run = (status: string, summary: string | null) =>
+    Number(d.db.run("INSERT INTO runs (agent, harness, started_at, ended_at, status, usd, summary) VALUES ('pike', 'command', ?, ?, ?, ?, ?)", [
+      new Date(Date.now() - 600_000).toISOString(), status === "running" ? null : new Date().toISOString(), status, status === "running" ? null : 0.25, summary,
+    ]).lastInsertRowid);
+  const done = run("ok", "fixed the thing"), live = run("running", null);
+  const ask = says("quagga", "@pike look at this", d);
+  d.db.run("UPDATE wakes SET status = 'taken', run_id = ? WHERE agent = 'pike' AND source_msg = ?", [live, ask.id]);
+  const out = paths(d.dir).run("pike", live, "jsonl");
+  mkdirSync(dirname(out), { recursive: true });
+  writeFileSync(paths(d.dir).run("pike", live, "prompt"), "THE WHOLE PROMPT");
+  writeFileSync(out, Array.from({ length: 70 }, (_, i) => `line ${i + 1}`).join("\n") + "\n");
+  const held = says("pike", "my task", d);
+  board.claim(d.db, { name: "pike", human: false }, held.id);
+
+  // The team list says what each agent is and which model it runs.
+  const team = (await state()).agents;
+  expect(team.find((a: any) => a.name === "quagga").kind).toBe("lead");
+  expect(team.find((a: any) => a.name === "pike")).toMatchObject({ kind: "member", run: live, model: expect.any(String) });
+
+  const a = await get("/api/agent/pike");
+  expect(a.woke).toEqual([{ reason: "mention", msg: expect.objectContaining({ id: ask.id, body: "@pike look at this" }) }]);
+  expect([a.live.run.id, a.live.lines.length, a.live.omitted, a.live.lines.at(-1)]).toEqual([live, 30, 40, "line 70"]); // the tail, not the prompt
+  expect(JSON.stringify(a)).not.toContain("THE WHOLE PROMPT");
+  expect(a.holds.map((t: any) => t.id)).toEqual([held.id]);
+  expect(a.persona).toBe("You are pike.");
+  expect(a.runs.map((r: any) => [r.id, r.summary, r.usd])).toEqual([[live, null, null], [done, "fixed the thing", 0.25]]);
+  appendFileSync(out, "line 71\n");
+  expect((await get("/api/agent/pike")).live.lines.at(-1)).toBe("line 71"); // asked again, it has the newest output
+
+  const r = await get(`/api/run/${done}`);
+  expect([r.run.id, r.run.summary, r.lines, r.prompt]).toEqual([done, "fixed the thing", [], undefined]);
+  expect((await get(`/api/run/${live}`)).lines.at(-1)).toBe("line 71");
+  expect((await get("/api/agent/quagga")).live).toBeNull(); // not running
+  expect((await get("/api/agent/nobody")).status).toBe(400);
+  expect((await get("/api/run/999")).status).toBe(400);
 });
