@@ -39,6 +39,12 @@ work on their own idea for making dazzle better: an improvement they noticed, an
 experiment to find out whether something is true, a different way of working
 together.
 
+None of this is required. Nobody has to have an idea, and most runs won't
+produce one. An idea comes from noticing something while doing the work: it is
+not asked for, collected in rounds or thought up to fill a quiet moment. When
+nothing the human asked for is waiting and nobody has an idea, the team is idle,
+and that is fine.
+
 An idea is something new, or a question answered. Upkeep is not an idea: adding
 a test that should have come with a fix, tidying, catching up on documents. That
 is ordinary work. The lead hands it out when it is worth doing, and the human
