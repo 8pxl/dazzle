@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { ADAPTERS } from "./adapters";
-import { type Agent, getAgent, killGroup, token, workspace } from "./agents";
+import { type Agent, dropFifos, getAgent, killGroup, token, workspace } from "./agents";
 import { log, notice, team } from "./board";
 import { nextFire } from "./cron";
 import { getMeta, openDb, setMeta } from "./db";
@@ -19,7 +19,7 @@ import type { Run } from "./transcript";
 import { consume, enqueue, type Pushed, pushable, spentToday } from "./wakes";
 
 const TICK_MS = Number(process.env.DAZZLE_TICK_MS) || 2000;
-/** How long a run may keep going after `dazzle sleep` before it is stopped. */
+/** How long a run may keep going after `dazzle sleep` before it is stopped, and how late a live run's shell may be. */
 const GRACE_MS = Number(process.env.DAZZLE_GRACE_MS) || 30_000;
 
 /** A message pushed into a running agent's session. The tag at the start is how its echo is recognised. */
@@ -36,6 +36,7 @@ const pushedText = (m: Pushed, human: string) =>
  * The tails write to FIFOs of their own so that the shell knows their pids: a tail left alone notices
  * that its reader is gone only when it next has something to write. Each FIFO is removed once both
  * its ends are open, or at the end if the harness died before that: nothing is left behind.
+ * If a part of this fails, the supervisor sees to it that the run still ends: see `rescue`.
  */
 export const liveShell = (cmd: string, input: string, fifo: string, out: string, exit: string, done: string) =>
   `mkfifo ${fifo} ${fifo}.in ${fifo}.out || { rm -f ${fifo} ${fifo}.in ${fifo}.out; echo 1 > ${exit}; exit; }
@@ -43,7 +44,7 @@ export const liveShell = (cmd: string, input: string, fifo: string, out: string,
 tail -n +1 -f ${input} > ${fifo}.in & tail_in=$!
 tail -n +1 -f ${out} > ${fifo}.out & tail_out=$!
 (rm -f ${fifo} ${fifo}.in; while IFS= read -r line; do printf '%s\\n' "$line"; done) < ${fifo}.in > ${fifo} & feed=$!
-(rm -f ${fifo}.out; grep -Eq ${shq(done)}; kill $tail_in $tail_out) < ${fifo}.out & scan=$!
+(rm -f ${fifo}.out; grep -Eq ${shq(done)} && kill $tail_in $tail_out) < ${fifo}.out & scan=$!
 ${cmd} > ${out} 2>&1; code=$?
 kill $tail_in $tail_out $feed $scan 2>/dev/null
 rm -f ${fifo} ${fifo}.in ${fifo}.out
@@ -93,6 +94,7 @@ export class Supervisor {
   f!: Formula;
   private p: ReturnType<typeof paths>;
   private offsets = new Map<number, number>(); // how far into each run's output we've read
+  private over = new Map<number, number>(); // when we first saw each run end a turn; Infinity once rescued
   private minute = "";
 
   constructor(private dir: string) {
@@ -178,6 +180,7 @@ export class Supervisor {
       // A pushed message the agent has now been shown counts as read, by this run. Not once the run has
       // slept: the agent has said goodbye and won't act on it, so it wakes the next run instead.
       if (e.shown && !(slept ??= !!(this.db.query("SELECT slept_at FROM runs WHERE id = ?").get(r.id) as Run).slept_at)) consume(this.db, r.agent, [e.shown], r.id);
+      if (e.over && !this.over.has(r.id)) this.over.set(r.id, Date.now());
       if (e.usd !== undefined) this.db.run("UPDATE runs SET usd = ? WHERE id = ?", [e.usd, r.id]);
       if (e.tokens !== undefined) tokens = (tokens ?? 0) + e.tokens;
       // A session total, less what this agent's earlier runs in the same session were already charged.
@@ -198,14 +201,19 @@ export class Supervisor {
       this.ingest(r);
       const exitFile = this.p.run(r.agent, r.id, "exit");
       if (r.pid && !existsSync(exitFile) && alive(r.pid)) {
+        this.rescue(r);
         if (!r.slept_at || Date.now() - Date.parse(r.slept_at) < GRACE_MS) continue;
         killGroup(r.pid); // it said goodbye a while ago and is still here
       }
+      dropFifos(this.dir, r.agent, r.id);
       this.ingest(r); // what it wrote between the first read and its exit, such as its cost
       const code = existsSync(exitFile) ? Number(readFileSync(exitFile, "utf8")) : null;
       this.offsets.delete(r.id);
+      this.over.delete(r.id);
+      // Given no prompt, a harness ends well without a word. What woke the run must not be lost with it.
+      const unprompted = this.unprompted(r);
       // A run that said goodbye with `dazzle sleep` ended well however its process exited.
-      if (r.slept_at || code === 0) {
+      if (r.slept_at || (code === 0 && !unprompted)) {
         this.db.run("UPDATE runs SET status = 'ok', ended_at = ?, exit_code = ? WHERE id = ? AND status = 'running'", [now(), code, r.id]);
         this.say(`run ${r.id} (${r.agent}) ended`);
         continue;
@@ -219,11 +227,29 @@ export class Supervisor {
         const retryAt = new Date(Date.now() + Math.min(15_000 * 2 ** (n - 1), 15 * 60_000)).toISOString();
         this.db.run("UPDATE wakes SET status = 'pending', run_id = NULL, due_at = ? WHERE run_id = ? AND status = 'taken'", [retryAt, r.id]);
         const lead = team(this.db).lead;
-        const why = code === null ? "its process was killed" : `exit code ${code}`;
+        const why = code === null ? "its process was killed" : code === 0 ? "it never got its prompt" : `exit code ${code}`;
         log(this.db, `${r.agent}'s run ${r.id} crashed (${why}). What woke it is queued again. See: dazzle transcript ${r.id}`, n === 1 && lead && lead !== r.agent ? [lead] : []);
       }).immediate();
       this.say(`run ${r.id} (${r.agent}) crashed`);
     }
+  }
+
+  /** A live run whose harness has not reported a session, which it does as soon as it reads its prompt. */
+  private unprompted(r: Run): boolean {
+    return existsSync(this.p.run(r.agent, r.id, "stdin")) && !(this.db.query("SELECT session_id FROM runs WHERE id = ?").get(r.id) as Run).session_id;
+  }
+
+  /**
+   * The safety net under liveShell, for when a part of it has failed. If the turn was over a while ago,
+   * close the harness's input as the shell should have: stop the feeder, which with its sibling is the
+   * only child of the run's shell that has the FIFO in its command line. The harness is left to finish
+   * what it is doing. If the harness has not had its prompt after ten times as long, end the run.
+   */
+  private rescue(r: Run): void {
+    if (Date.now() - (this.over.get(r.id) ?? Infinity) >= GRACE_MS) {
+      this.over.set(r.id, Infinity);
+      if (Bun.spawnSync(["pkill", "-P", String(r.pid), "-f", "[.]fifo"]).exitCode === 0) this.say(`run ${r.id} (${r.agent}) was over but still open; closed its input`);
+    } else if (Date.now() - Date.parse(r.started_at) >= 10 * GRACE_MS && this.unprompted(r)) killGroup(r.pid!);
   }
 
   private start(a: Agent): void {
@@ -375,9 +401,12 @@ export async function down(dir: string, kill: boolean): Promise<{ stopped: boole
   }
   if (lockHeld(dir)) fail(`the supervisor (pid ${pid}) didn't stop`);
   const db = openDb(paths(dir).db);
-  const runs = db.query("SELECT id, pid FROM runs WHERE status = 'running'").all() as { id: number; pid: number | null }[];
+  const runs = db.query("SELECT id, agent, pid FROM runs WHERE status = 'running'").all() as { id: number; agent: string; pid: number | null }[];
   if (kill) {
-    for (const r of runs) if (r.pid) killGroup(r.pid);
+    for (const r of runs) {
+      if (r.pid) killGroup(r.pid);
+      dropFifos(dir, r.agent, r.id);
+    }
     db.run("UPDATE runs SET status = 'killed', ended_at = ? WHERE status = 'running'", [now()]);
     // What those runs were woken for goes back in the queue for the next `dazzle up`.
     db.run(`UPDATE wakes SET status = 'pending', run_id = NULL WHERE status = 'taken' AND run_id IN (${runs.map((r) => r.id).join(",") || "NULL"})`);

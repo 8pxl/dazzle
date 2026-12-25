@@ -52,7 +52,7 @@ test("posts wake the right people", async () => {
   const reply = board.post(d.db, human, { replyTo: toHuman.id, body: "ship it" });
   expect(wakes(reply.id)).toEqual(["pike:reply", "quagga:human"]);
 
-  retire(d.db, "quagga", "zebroid", "done");
+  retire(d.db, d.dir, "quagga", "zebroid", "done");
   expect(wakes(board.post(d.db, as("pike"), { body: "@zebroid still there?" }).id)).toEqual([]); // retired agents don't wake
 });
 
@@ -100,7 +100,7 @@ test("retiring an agent releases its claims, even on archived threads", async ()
   board.claim(d.db, as("pike"), a.id);
   board.claim(d.db, as("pike"), b.id);
   board.archive(d.db, human, b.id);
-  retire(d.db, "quagga", "pike", "reviews moved to CI");
+  retire(d.db, d.dir, "quagga", "pike", "reviews moved to CI");
   expect(board.getMsg(d.db, a.id)).toMatchObject({ state: "open", claimed_by: null });
   board.archive(d.db, human, b.id, true);
   expect(board.getMsg(d.db, b.id)).toMatchObject({ state: "open", claimed_by: null });

@@ -405,6 +405,31 @@ wait`,
   expect(existsSync(paths(d.dir).run("pike", r3.id, "fifo"))).toBe(false);
 });
 
+test("a live run ends, and loses nothing, when a part of its shell is broken", async () => {
+  const d = await mk({
+    toml: `[dazzle]\nname = "t"\nhuman = "kei"\n[defaults]\nharness = "claude-code"\nworkspace = "shared"\npush_messages = true\n[lead]\nharness = "command"\ncommand = "true"\n`,
+    agents: ["pike", "zebroid"],
+  });
+  const bin = join(d.root, "bin");
+  mkdirSync(bin);
+  const tool = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  // Like the real one, this `claude` ends well and silently if it is given no prompt.
+  tool("claude", `IFS= read -r line || exit 0
+echo '{"type":"system","subtype":"init","session_id":"s1"}'
+echo '{"type":"result","subtype":"success","total_cost_usd":0.01,"usage":{}}'
+cat >/dev/null`);
+  // pike's shell can't see that the turn is over; zebroid's can't read the prompt.
+  tool("grep", `exit 127`);
+  tool("tail", `case "$DAZZLE_AGENT $*" in zebroid*stdin) exit 127;; esac\nexec ${Bun.which("tail")} "$@"`);
+  says("pike", "@zebroid look at the importer", d);
+  says("zebroid", "@pike look at the parser", d);
+  up(d, { PATH: `${bin}:${process.env.PATH}`, DAZZLE_GRACE_MS: "300" });
+  expect((await done(d, "pike"))[0]).toMatchObject({ status: "ok", exit_code: 0 });
+  expect(readFileSync(paths(d.dir).log, "utf8")).toContain("(pike) was over but still open; closed its input");
+  expect((await done(d, "zebroid"))[0]).toMatchObject({ status: "crashed" });
+  expect(d.db.query("SELECT status, run_id FROM wakes WHERE agent = 'zebroid'").all()).toEqual([{ status: "pending", run_id: null }]);
+});
+
 test("a live run's shell never cuts a message short, and leaves nothing behind however its harness ends", async () => {
   const d = await mk();
   const live = async (name: string, cmd: string, input: string) => {
