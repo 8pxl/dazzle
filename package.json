@@ -5,7 +5,7 @@
   "type": "module",
   "bin": { "dazzle": "src/cli.ts" },
   "scripts": {
-    "test": "bun test",
+    "test": "bun test --parallel=2",
     "typecheck": "tsc --noEmit",
     "build": "bun build --compile --minify src/cli.ts --outfile dist/dazzle"
   },
