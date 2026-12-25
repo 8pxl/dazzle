@@ -58,7 +58,7 @@ kept, and you steer through the goal and your pinned rules.
 - **Runtime:** Bun. `bun:sqlite`, `Bun.TOML.parse`, `Bun.serve` and `Bun.spawn`
   are built in, so there are no npm runtime dependencies.
 - **Distribution:** `bun run build` (`bun build --compile`) produces one binary,
-  `dist/dazzle`. There is no package or installer yet.
+  `dist/dazzle`. There is no npm package or Homebrew tap.
 - **No message broker, no fs watchers.** The supervisor polls SQLite every ~2s.
   `dazzle wait` polls every ~1s. Polling is boring and survives everything.
 - **Cron:** an in-house 5-field parser (~60 lines), not a library.
