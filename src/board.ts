@@ -89,16 +89,19 @@ export function resolveMentions(body: string, t: Team): { names: string[]; unkno
 /**
  * A system notice. `wake` names agents (or "human") who should be woken by it.
  * Outside `log` a notice starts an open thread, so it can be replied to, resolved and archived.
- * In `human` it is a question for the human.
+ * In `human` it is a question for the human. The row, its thread and its wakes land together or not
+ * at all; inside another transaction this is a savepoint.
  */
 export function notice(db: Database, channel: string, body: string, wake: string[] = []): number {
-  const { lastInsertRowid } = db.run("INSERT INTO messages (thread_id, channel, author, body, kind, created_at, state, for_human) VALUES (0, ?, 'system', ?, 'system', ?, ?, ?)", [
-    channel, body, now(), channel === "log" ? null : "open", channel === "human" ? "question" : null,
-  ]);
-  const id = Number(lastInsertRowid);
-  db.run("UPDATE messages SET thread_id = id WHERE id = ?", [id]);
-  for (const a of new Set(wake)) enqueue(db, a, "system", id);
-  return id;
+  return db.transaction(() => {
+    const { lastInsertRowid } = db.run("INSERT INTO messages (thread_id, channel, author, body, kind, created_at, state, for_human) VALUES (0, ?, 'system', ?, 'system', ?, ?, ?)", [
+      channel, body, now(), channel === "log" ? null : "open", channel === "human" ? "question" : null,
+    ]);
+    const id = Number(lastInsertRowid);
+    db.run("UPDATE messages SET thread_id = id WHERE id = ?", [id]);
+    for (const a of new Set(wake)) enqueue(db, a, "system", id);
+    return id;
+  })();
 }
 
 /** The audit log: a system message in the `log` channel. */
