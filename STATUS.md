@@ -31,7 +31,7 @@ silent, and what is untested. `PLAN.md` says what dazzle is.
 - **Agent tokens are derived, not stored:** a hash of a per-dazzle secret file and the agent's name. Nothing secret is in the board that `dazzle sql` can read.
 - **Runs write their exit code to a file.** That is how a supervisor that didn't start a run can still tell how it ended.
 - **Crashed runs retry after a pause** (15 seconds, doubling to 15 minutes), so a broken agent can't loop. The lead is woken by the first crash in a row only.
-- **`dazzle sleep` asks the agent to stop,** and a process still going 30 seconds later is stopped.
+- **`dazzle sleep` asks the agent to stop,** and a process still going 30 seconds later is stopped. Claude Code is stopped there by a hook, which saves the model call it would spend on a goodbye, unless the human has a `Stop` hook, which that would skip.
 - **The footer** always prints for agents (`· no new mentions` when there are none). With `--json` or `--id` it goes to standard error, and only when something is waiting.
 - **`log` is left out of `dazzle read`** unless asked for with `-c log`, `--thread` or `--search`. Otherwise every state change would show up as unread.
 - **A new hire is idle until mentioned,** and starts with the existing board marked as read. It can still search all of it.

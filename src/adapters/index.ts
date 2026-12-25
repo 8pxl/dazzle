@@ -4,7 +4,8 @@ import { codex } from "./codex";
 import { command } from "./command";
 
 /** `live`: a FIFO to read the run's input from, as `push` lines, instead of the prompt file. */
-export type Start = { promptFile: string; sessionId?: string; model?: string; effort?: string; permissionMode?: string; command?: string; live?: string };
+/** `slept`: a file that exists once the run has ended itself with `dazzle sleep`. */
+export type Start = { promptFile: string; sessionId?: string; model?: string; effort?: string; permissionMode?: string; command?: string; live?: string; slept?: string };
 /** `usd` is what this run cost. A harness that reports only the whole session's cost so far, across
  * resumed runs, gives `sessionUsd` instead, and the supervisor works out this run's share. */
 /** `context` is how many tokens the session held at the turn just reported: how big it has grown. */

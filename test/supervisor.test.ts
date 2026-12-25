@@ -378,7 +378,12 @@ wait`,
   const late = post(d.db, human, { body: "@pike one more thing: update the docs" });
   await until(() => wake(late.id).run_id === r1.id, "the late message to be pushed");
   expect((await dz(d, ["whoami"], { as: "pike", run: r1.id })).out).not.toContain("one more thing"); // pushed, so not in the footer as well
+  // The file that lets the harness stop here is there only once the run has slept.
+  const slept = () => existsSync(paths(d.dir).run("pike", r1.id, "slept"));
+  expect((await dz(d, ["sleep", ""], { as: "pike" })).code).toBe(1);
+  expect(slept()).toBe(false);
   expect((await dz(d, ["sleep", "Switched to the old parser."], { as: "pike" })).code).toBe(0);
+  expect(slept()).toBe(true);
   rmSync(flag("hold"));
   await until(() => out(r1.id).includes("one more thing"), "the late message to be shown");
   writeFileSync(flag("finish"), "");

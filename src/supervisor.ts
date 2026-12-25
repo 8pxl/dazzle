@@ -247,7 +247,7 @@ export class Supervisor {
       writeAtomic(file("prompt"), prompt);
       const live = conf.push_messages && adapter.push ? file("fifo") : undefined;
       if (live) writeAtomic(file("stdin"), adapter.push!.line(prompt) + "\n");
-      const cmd = adapter.command({ promptFile: file("prompt"), sessionId, model: conf.model, effort: conf.effort, permissionMode: conf.permission_mode, command: conf.command, live });
+      const cmd = adapter.command({ promptFile: file("prompt"), sessionId, model: conf.model, effort: conf.effort, permissionMode: conf.permission_mode, command: conf.command, live, slept: file("slept") });
       const env: Record<string, string> = {};
       for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !adapter.strip?.test(k)) env[k] = v;
       Object.assign(env, adapter.env, {

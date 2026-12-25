@@ -20,6 +20,21 @@ function block(b: any): string | null {
   return null;
 }
 
+/**
+ * Claude Code calls the model again after every command, so after `dazzle sleep` it would do so only to
+ * say goodbye. This hook ends the turn there instead, if the run has really slept. It adds to the human's
+ * own settings and hooks, and starts only after a command that seems to have `dazzle sleep` in it. A turn
+ * ended this way skips `Stop` hooks, so where the human has one, in their settings or a plugin, it does
+ * nothing. If it does nothing or fails, the agent says goodbye as before.
+ */
+const endAtSleep = (slept: string) => {
+  // The next run is shown the reason too, below what woke it.
+  const stop = JSON.stringify({ continue: false, stopReason: "The run that called dazzle sleep ended there, as it should. If you have been woken since, this is a new run: carry on." });
+  const stopHook = `c="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"; p="$CLAUDE_PROJECT_DIR/.claude"; grep -rqs --include='*.json' --exclude-dir=marketplaces '"Stop"' "$c/settings.json" "$c/plugins" "$p/settings.json" "$p/settings.local.json" /etc/claude-code "/Library/Application Support/ClaudeCode"`;
+  const command = `[ -e ${shq(slept)} ] || exit 0; ${stopHook} && exit 0; echo ${shq(stop)}`;
+  return JSON.stringify({ hooks: { PostToolUse: [{ matcher: "Bash", hooks: [{ type: "command", if: "Bash(dazzle sleep *)", command }] }] } });
+};
+
 export const claudeCode: Adapter = {
   command: (o) =>
     [
@@ -29,6 +44,7 @@ export const claudeCode: Adapter = {
       ...(o.permissionMode ? ["--permission-mode", o.permissionMode] : []),
       ...(o.sessionId ? ["--resume", o.sessionId] : []),
       ...(o.live ? ["--input-format", "stream-json", "--replay-user-messages"] : []),
+      ...(o.slept ? ["--settings", endAtSleep(o.slept)] : []),
     ]
       .map(shq)
       .join(" ") + ` < ${shq(o.live ?? o.promptFile)}`,
