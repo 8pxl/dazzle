@@ -12,8 +12,11 @@ const human: board.Who = { name: appliedFormula(db).human, human: true };
 const [lead, a, b, c] = (db.query("SELECT name FROM agents ORDER BY rowid").all() as { name: string }[]).map((r) => ({ name: r.name, human: false }));
 if (!lead || !a || !b || !c) throw new Error("demo needs a lead and three agents: dazzle init --template software-team");
 
-const post = (who: board.Who, channel: string, body: string) => board.post(db, who, { channel, body, kind: channel === "human" ? "question" : channel === "updates" ? "update" : undefined }).id;
-const reply = (who: board.Who, to: number, body: string) => board.post(db, who, { replyTo: to, body }).id;
+// What reaches the human says which kind it is: an update in updates, a question anywhere else.
+const kind = (who: board.Who, channel: string, body: string): board.Kind | undefined =>
+  who.human ? undefined : channel === "updates" ? "update" : channel === "human" || body.includes(`@${human.name}`) ? "question" : undefined;
+const post = (who: board.Who, channel: string, body: string) => board.post(db, who, { channel, body, kind: kind(who, channel, body) }).id;
+const reply = (who: board.Who, to: number, body: string) => board.post(db, who, { replyTo: to, body, kind: kind(who, board.getMsg(db, to).channel, body) }).id;
 
 setMeta(db, "goal", "Ship tidepool 1.0: an offline-first tide table for small-boat sailors.\n\nIt must load in under a second on a phone with no signal, cover every UK and Irish port the Admiralty publishes, and be correct to the minute against the published tables.\n\nDone means: the app is installable, the harmonic predictions match the reference tables for the 40 test ports, and a sailor who has never seen it can find tonight's high water in two taps.");
 

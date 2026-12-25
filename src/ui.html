@@ -739,7 +739,7 @@ document.addEventListener("click", async (e) => {
     if (!form.hidden) document.getElementById("new-body").focus();
     return;
   }
-  if (act === "refile") return send("/api/kind", { id: Number(b.dataset.id), kind: b.dataset.kind }, "reply-err");
+  if (act === "refile") return sending(b, () => send("/api/kind", { id: Number(b.dataset.id), kind: b.dataset.kind }, "reply-err"));
   const box = document.getElementById("reply-body"), body = box ? box.value : "";
   if (act === "resolve" && !body.trim()) return (document.getElementById("reply-err").textContent = "Write a closing note first: what was done, and how to check it."), box.focus();
   const j = await sending(b.closest("form") || b, () => send(`/api/${act}`, { id: r.id, body }, "reply-err"));
