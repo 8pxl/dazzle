@@ -222,7 +222,7 @@ test("the supervisor snapshots the board daily and keeps the last seven", async 
   const dir = paths(d.dir).backups;
   mkdirSync(dir, { recursive: true });
   for (let day = 1; day <= 9; day++) writeFileSync(join(dir, `board-2026-01-0${day}.db`), "old");
-  up(d, { TZ: "UTC" }); // bun test runs in UTC but its children don't, so the two can disagree on the date
+  up(d, { TZ: Intl.DateTimeFormat().resolvedOptions().timeZone }); // bun test may run in UTC while its children run in local time
   const today = `board-${new Date().toLocaleDateString("sv")}.db`;
   await until(() => existsSync(join(dir, today)) && readdirSync(dir).length === 7, "the backup and the pruning");
   expect(readdirSync(dir).sort()).toEqual(["board-2026-01-04.db", "board-2026-01-05.db", "board-2026-01-06.db", "board-2026-01-07.db", "board-2026-01-08.db", "board-2026-01-09.db", today]);
