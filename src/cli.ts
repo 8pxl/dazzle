@@ -213,13 +213,16 @@ const COMMANDS: Record<string, Cmd> = {
   },
   inbox: {
     usage: "dazzle inbox [--all]",
-    about: "What the team needs from the human: the human channel and every @human mention. Resolve or archive a thread to clear it. --all includes those.",
+    about:
+      "What the team has for the human, in two groups. Questions: the human channel and every @human mention.\n" +
+      "Updates: notes in the updates channel that something is finished. Resolve or archive a thread to clear it. --all includes those.",
     bools: ["all"],
     run(a) {
       const c = ctx();
       const msgs = board.inbox(c.db, !!a.f.all);
       if (c.who.human) board.markSeen(c.db, c.who, msgs, true);
-      emit(msgs, fmtMsgs(msgs, "The inbox is empty."));
+      const questions = msgs.filter((m) => !m.update), updates = msgs.filter((m) => m.update);
+      emit(msgs, `Questions\n${fmtMsgs(questions, "Nothing is waiting on you.")}\n\nUpdates\n${fmtMsgs(updates, "No updates.")}`);
     },
   },
   claim: {

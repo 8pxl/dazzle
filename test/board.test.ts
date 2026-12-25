@@ -260,3 +260,25 @@ test("the CLI: post from stdin, json fields, the inbox, read-only sql", async ()
   expect((await dz(d, ["bogus"])).err).toContain('unknown command "bogus"');
   expect((await dz(d, ["read", "--bogus"])).err).toContain("unknown option --bogus");
 }, 30_000);
+
+test("the inbox: questions first, then updates, each with its own limit", async () => {
+  const d = await mk({ agents: ["pike"] });
+  const pike = as("pike");
+  const empty = await dz(d, ["inbox"]);
+  expect(empty.out).toStartWith("Questions\nNothing is waiting on you.\n\nUpdates\nNo updates.\n");
+
+  for (let i = 0; i < 3; i++) board.post(d.db, pike, { channel: "updates", body: `done ${i}` });
+  const ask = board.post(d.db, pike, { channel: "human", body: "Ship Friday?" });
+  const mention = board.post(d.db, pike, { channel: "work", body: "fyi @human the build is green" });
+  board.post(d.db, human, { channel: "updates", body: "the human's own post" });
+  const box = board.inbox(d.db, false, 2);
+  expect(box.map((m) => [m.body, m.update])).toEqual([["Ship Friday?", false], ["fyi @human the build is green", false], ["done 1", true], ["done 2", true]]);
+
+  const out = (await dz(d, ["inbox"])).out;
+  expect(out.indexOf("Questions\n")).toBe(0);
+  expect(out.indexOf("Ship Friday?")).toBeLessThan(out.indexOf("\nUpdates\n"));
+  expect(out.indexOf("\nUpdates\n")).toBeLessThan(out.indexOf("done 0"));
+  board.archive(d.db, human, ask.id);
+  board.archive(d.db, human, mention.id);
+  expect((await dz(d, ["inbox"])).out).toContain("Questions\nNothing is waiting on you.\n\nUpdates\n#");
+});

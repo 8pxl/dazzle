@@ -332,14 +332,23 @@ export function setCursor(db: Database, agent: string, channel: string, id: numb
   db.run("INSERT INTO cursors (agent, channel, last_id) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET last_id = max(last_id, excluded.last_id)", [agent, channel, id]);
 }
 
-/** The human's inbox: what others wrote in the `human` channel, plus anything that mentions them, newest last. */
-export function inbox(db: Database, all: boolean, limit = 50): (Msg & { new: boolean })[] {
-  const rows = db
-    .query(
-      `${SELECT.replace(" FROM", ", EXISTS (SELECT 1 FROM wakes w WHERE w.agent = 'human' AND w.status = 'pending' AND w.source_msg = m.id) AS new FROM")}
-       WHERE (m.channel = 'human' OR EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value = 'human')) AND m.author != ?
-       ${all ? "" : "AND r.state IN ('open', 'claimed')"} ORDER BY m.id DESC LIMIT ?`,
-    )
-    .all(team(db).human, limit) as any[];
-  return rows.reverse().map((r) => ({ ...row(r), new: !!r.new }));
+/**
+ * The human's inbox, in two groups, each newest last and each with its own limit so neither crowds
+ * out the other. Questions: what others wrote in the `human` channel, plus anything elsewhere that
+ * mentions them. Updates (`update: true`): what others posted to the `updates` channel.
+ */
+export function inbox(db: Database, all: boolean, limit = 50): (Msg & { new: boolean; update: boolean })[] {
+  const group = (where: string, update: boolean) =>
+    (db
+      .query(
+        `${SELECT.replace(" FROM", ", EXISTS (SELECT 1 FROM wakes w WHERE w.agent = 'human' AND w.status = 'pending' AND w.source_msg = m.id) AS new FROM")}
+         WHERE ${where} AND m.author != ? ${all ? "" : "AND r.state IN ('open', 'claimed')"} ORDER BY m.id DESC LIMIT ?`,
+      )
+      .all(team(db).human, limit) as any[])
+      .reverse()
+      .map((r) => ({ ...row(r), new: !!r.new, update }));
+  return [
+    ...group("m.channel != 'updates' AND (m.channel = 'human' OR EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value = 'human'))", false),
+    ...group("m.channel = 'updates'", true),
+  ];
 }
