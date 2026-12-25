@@ -34,6 +34,9 @@ text = "Commit often: commit each coherent step as soon as it works."
 text = "Never add AI attribution: no Co-Authored-By trailers for Claude or any AI, no 'Generated with' lines, in commits or PRs."
 
 [[rule]]
+text = "Work without waiting on the human. When a choice comes up that a later change could undo, decide it yourselves and carry on, and say what you chose in one line of the update. Ask the human only when a wrong choice could not be put right afterwards, or when it would drop something they asked for. An unanswered question never stops other work."
+
+[[rule]]
 text = "Two kinds of message reach the human, and they go to different places so the human can tell them apart. A question, meaning a decision or an action that only the human can take: `dazzle human`. An update, meaning one short note when something they asked for is finished: `dazzle post -c updates`, with no @human in it. Never put an update in the `human` channel, and never hide a question inside an update. Everything else goes to the lead: questions about how to do the work, review results, progress, and problems the team can solve. If you aren't sure whether something is the human's to decide, ask the lead first."
 
 [[rule]]
