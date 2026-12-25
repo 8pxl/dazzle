@@ -352,7 +352,8 @@ export function search(db: Database, who: Who, text: string, f: Filter = {}, mar
   const query = ftsQuery(text);
   if (!query) fail(`there is no word to search for in "${text}"`);
   const { where, args } = conditions(db, who, f, true);
-  const from = `FROM ${JOIN} JOIN messages_fts ON messages_fts.rowid = m.id
+  // CROSS JOIN keeps SQLite on the matches first. Left to choose, it looked up every unread message of a channel in the index.
+  const from = `FROM messages_fts CROSS JOIN ${JOIN} AND m.id = messages_fts.rowid
     WHERE messages_fts MATCH ?${where.map((w) => ` AND ${w}`).join("")}`;
   const { n } = db.query(`SELECT count(*) AS n ${from}`).get(query, ...args) as { n: number };
   const rows = db
