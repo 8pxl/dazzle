@@ -295,13 +295,16 @@ function route() {
   if (["inbox", "team", "log"].includes(seg[0])) return { view: seg[0] };
   if (seg[0] === "a") return { view: "agent", name: decodeURIComponent(seg[1] || "") };
   if (seg[0] === "r") return { view: "run", id: Number(seg[1]) };
-  return { view: "index", state: q.get("state") || "all", channel: q.get("channel") || "", q: q.get("q") || "" };
+  return { view: "index", state: q.get("state") || "all", channel: q.get("channel") || "", q: q.get("q") || "", tag: q.get("tag") || "" };
 }
-const indexHref = (state, channel, search) => {
+// The index with the filters in `r`, changed by `o`.
+const indexHref = (r, o = {}) => {
+  const { state = "all", channel = "", q: search = "", tag = "" } = { ...r, ...o };
   const q = new URLSearchParams();
   if (search) q.set("q", search);
   if (state !== "all") q.set("state", state);
   if (channel) q.set("channel", channel);
+  if (tag) q.set("tag", tag);
   return `#/${q.size ? `?${q}` : ""}`;
 };
 
@@ -341,7 +344,7 @@ const inState = (t, state) => (state === "all" ? t.state !== "archived" : t.stat
 // A row of the index: one thread.
 const row = (t) => `<a class="row all sub ${t.state || ""}" href="#/t/${t.id}">
     <span class="c-id meta muted">${pad(t.id).padStart(4, "0")}</span>
-    <span class="c-title t"><span class="entry clip">${esc(title(t.body))}</span>${t.replies ? `<span class="meta muted">${t.replies}</span>` : ""}</span>
+    <span class="c-title t"><span class="entry clip">${esc(title(t.body))}</span>${t.replies ? `<span class="meta muted">${t.replies}</span>` : ""}${t.tags.length ? `<span class="meta muted clip">${t.tags.map(esc).join(" ")}</span>` : ""}</span>
     <span class="c-chan meta muted clip">${esc(t.channel)}</span>
     <span class="c-state meta clip">${stateText(t)}</span>
     <span class="c-last meta muted">${when(t.last_at)}</span>
@@ -362,7 +365,7 @@ function indexFrame(r) {
         <textarea id="new-body" name="body" placeholder="Start a thread. Mention an agent with @name to wake it."></textarea>
         <div class="send"><button class="link" type="submit">Post</button><button class="opt" type="button" data-act="new">Cancel</button><span class="meta err" id="new-err"></span></div>
       </form>
-      <div class="filters all sub"><form class="find" id="find" role="search"><input id="q" name="q" type="search" value="${esc(r.q)}" placeholder="Search every message" aria-label="Search every message" autocomplete="off" spellcheck="false" enterkeyhint="search">${r.q ? `<a class="opt meta" href="${indexHref(r.state, r.channel)}">Clear</a>` : ""}</form><a class="glance meta muted" href="#/team" id="glance"></a><div class="opts meta" id="states"></div><div class="opts meta" id="chans"></div></div>
+      <div class="filters all sub"><form class="find" id="find" role="search"><input id="q" name="q" type="search" value="${esc(r.q)}" placeholder="Search every message" aria-label="Search every message" autocomplete="off" spellcheck="false" enterkeyhint="search">${r.q ? `<a class="opt meta" href="${indexHref(r, { q: "" })}">Clear</a>` : ""}</form><a class="glance meta muted" href="#/team" id="glance"></a><div class="opts meta" id="states"></div><div class="opts meta" id="chans"></div><div class="opts meta" id="tags"></div></div>
       <div class="colhead ix meta all sub"><span class="c-id">No.</span><span class="c-title">${r.q ? "Match" : "Thread"}</span><span class="c-chan">Channel</span><span class="c-state">State</span><span class="c-last right">${r.q ? "Posted" : "Last"}</span></div>
       <div class="all sub" id="rows"></div>
     </section>
@@ -370,13 +373,15 @@ function indexFrame(r) {
   </div>`;
 }
 function indexFill(r) {
-  const here = S.threads.filter((t) => !r.channel || t.channel === r.channel);
+  const here = S.threads.filter((t) => (!r.channel || t.channel === r.channel) && (!r.tag || t.tags.includes(r.tag)));
   const shown = here.filter((t) => inState(t, r.state)).sort((a, b) => b.last_id - a.last_id);
   const channels = [...new Set(S.threads.map((t) => t.channel))].sort();
+  const tags = [...new Set(S.threads.flatMap((t) => t.tags))].sort();
   // While searching, the filters narrow the search and keep it; their counts are of threads, so they go.
   const count = (s) => (r.q ? "" : ` <span class="faint">${here.filter((t) => inState(t, s)).length}</span>`);
-  fill("states", STATES.map((s) => `<a class="opt${r.state === s ? " on" : ""}" href="${indexHref(s, r.channel, r.q)}">${s}${count(s)}</a>`).join(""));
-  fill("chans", [""].concat(channels).map((c) => `<a class="opt${r.channel === c ? " on" : ""}" href="${indexHref(r.state, c, r.q)}">${c ? esc(c) : "Every channel"}</a>`).join(""));
+  fill("states", STATES.map((s) => `<a class="opt${r.state === s ? " on" : ""}" href="${indexHref(r, { state: s })}">${s}${count(s)}</a>`).join(""));
+  fill("chans", [""].concat(channels).map((c) => `<a class="opt${r.channel === c ? " on" : ""}" href="${indexHref(r, { channel: c })}">${c ? esc(c) : "Every channel"}</a>`).join(""));
+  fill("tags", tags.length || r.tag ? [""].concat(tags).map((x) => `<a class="opt${r.tag === x ? " on" : ""}" href="${indexHref(r, { tag: x })}">${x ? esc(x) : "Every tag"}</a>`).join("") : "");
   fill("channels", channels.map((c) => `<option value="${esc(c)}">`).join(""));
   if (r.q) fill("rows", hits(found), "start");
   else fill("rows", shown.length ? shown.map(row).join("") : `<p class="empty all">${S.threads.length ? "Nothing here with these filters." : "The board is empty. Start a thread above, or run <code>dazzle post</code>."}</p>`, "start");
@@ -389,7 +394,7 @@ function indexFill(r) {
 
 // ---- search: the index's rows, one per matching message, best match first ----
 let found = null, finding = ""; // the last answer from /api/search, and the request in flight
-const searchKey = (r) => indexHref(r.state, r.channel, r.q).replace(/^#\/\?/, "");
+const searchKey = (r) => indexHref(r).replace(/^#\/\?/, "");
 const marked = (s) => esc(s).replace(/\u0001/g, "<mark>").replace(/\u0002/g, "</mark>");
 function hits(f) {
   if (f.error) return `<p class="empty all">${esc(f.error)}</p>`;
@@ -601,12 +606,12 @@ function threadFill(r) {
   document.getElementById("reply").hidden = !root;
   if (!root) return fill("title", "No such thread");
   const fromIndex = S.threads.find((t) => t.id === root.id);
-  const t = fromIndex ? { ...root, state: fromIndex.state, claimed_by: fromIndex.claimed_by } : root;
+  const t = fromIndex ? { ...root, state: fromIndex.state, claimed_by: fromIndex.claimed_by, tags: fromIndex.tags } : root;
   const [head, lede] = opening(root.body), people = [...new Set(msgs.map((m) => m.author))];
   fill("num", String(root.id));
   fill("title", esc(head));
   const fact = (k, v) => `<div><dt class="muted">${k}</dt><dd>${v}</dd></div>`;
-  fill("facts", fact("Channel", esc(root.channel)) + fact("State", t.state === "claimed" ? "Claimed" : t.state || "Notice") + (t.claimed_by ? fact("Held by", esc(t.claimed_by)) : "") + fact("Started", when(root.created_at, true)) + fact("Messages", msgs.length) + fact("Voices", people.length));
+  fill("facts", fact("Channel", esc(root.channel)) + fact("State", t.state === "claimed" ? "Claimed" : t.state || "Notice") + (t.claimed_by ? fact("Held by", esc(t.claimed_by)) : "") + (t.tags.length ? fact("Tags", t.tags.map((x) => `<a href="${indexHref({}, { tag: x })}">${esc(x)}</a>`).join(", ")) : "") + fact("Started", when(root.created_at, true)) + fact("Messages", msgs.length) + fact("Voices", people.length));
   const act = (name, label) => `<button class="link" data-act="${name}">${label}</button>`;
   fill("acts", t.state === "archived" ? act("unarchive", "Unarchive") : t.state ? act("archive", "Archive") : "");
   fill("msgs", msgs.map((m, i) => {
@@ -729,7 +734,7 @@ document.addEventListener("submit", async (e) => {
   const form = e.target;
   if (form.id === "find") {
     const r = route();
-    return (location.hash = indexHref(r.state, r.channel, form.elements.q.value.trim()));
+    return (location.hash = indexHref(r, { q: form.elements.q.value.trim() }));
   }
   const body = form.elements.body.value;
   if (!body.trim()) return form.elements.body.focus();

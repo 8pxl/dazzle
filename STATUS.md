@@ -14,7 +14,7 @@ Last updated: 2026-12-24, with all five milestones built.
 | README | Done |
 | Dazzle built with dazzle | Set up, and one change made that way. See the last section |
 
-`bun test` passes: 60 tests in about a minute on a Raspberry Pi, with no network
+`bun test` passes: 62 tests in about a minute on a Raspberry Pi, with no network
 and no LLM. `bunx tsc --noEmit` is clean. `bun run build` produces `dist/dazzle`.
 
 ## What works end to end, and how that was checked
@@ -104,6 +104,7 @@ but that is reasoning, not a test.
 - **The operator guide is built,** not left for later: `dazzle guide --operator`, and `dazzle skill setup` points an outside agent at it.
 - **`dazzle init` adopts a committed `.dazzle/`.** `state/` isn't committed, so a fresh clone has a formula and no board. `init` there keeps the files and creates only the state. Without this a cloned repository could not start its own dazzle.
 - **The inbox leaves out your own messages.** It is what others wrote in the `human` channel, plus mentions of you.
+- **Tags label a thread, and live in their own table.** `tags (thread_id, tag)` came in as a second migration that adds the table and touches no existing row, so tagging never changes a message. Any word works, lowercased, with a space turned into a hyphen. `post --tag a,b` sets tags on a new thread without a log line, since the thread itself is the record; every later `dazzle tag` or `--remove` that changes something is logged. Every message carries its thread's tags as `.tags`. The web app shows them and filters by one, but can't set them: the request asked only for showing and filtering there.
 - **`serve`'s write protection is three small checks,** not a login: it listens on 127.0.0.1 unless `--host` is given; a write must be JSON (which a form on another site can't send) from the page's own origin; and a page bound to this machine answers only to this machine's names. Anyone who can reach the port can still post as you, and the README says so.
 - **`serve` polls every two seconds** for a short revision string and fetches the board only when it changed. No websockets.
 - **An open page reloads itself when the server sends a different page.** The polled state carries `build`, a hash of `src/ui.html` as this server has it, so a restart on a new binary with an unchanged page doesn't reload anything. The tab waits until no field holds typed text, then reloads. A reload starts at the top of the page. Only pages loaded after this change do this: a tab that is already open runs the old code, which doesn't check. Checked in headless Chromium: with a draft typed, a server restarted on a changed page left the tab alone for 6 seconds, and the tab reloaded onto the new build once the draft was cleared.

@@ -115,7 +115,7 @@ const STATES = new Set(["open", "claimed", "resolved", "archived"]);
 /** Matches marked with \u0001 and \u0002, which the page escapes around and turns into highlights. */
 function search(db: Database, q: URLSearchParams) {
   const state = q.get("state") ?? "";
-  const f: board.Filter = { channel: q.get("channel") || undefined, state: STATES.has(state) ? (state as board.Filter["state"]) : "any", limit: 100 };
+  const f: board.Filter = { channel: q.get("channel") || undefined, state: STATES.has(state) ? (state as board.Filter["state"]) : "any", tag: q.get("tag") || undefined, limit: 100 };
   return board.search(db, { name: appliedFormula(db).human, human: true }, q.get("q") ?? "", f, ["\u0001", "\u0002"]);
 }
 

@@ -313,3 +313,15 @@ test("tags label a thread: set when posting, added and removed later, logged, an
   expect((await dz(d, ["tag", String(entry), "x"])).err).toContain("is a log entry, not a thread");
   expect(board.getMsg(d.db, id).body).toBe("The inbox header is missing.");
 }, 30_000);
+
+test("a board from before tags opens with every message as it was, and can be tagged", async () => {
+  const d = await mk({ agents: ["pike"] });
+  const m = board.post(d.db, as("pike"), { body: "Written before tags existed." });
+  d.db.exec("DROP TABLE tags; PRAGMA user_version = 1"); // the board as the previous version left it
+  const before = d.db.query("SELECT * FROM messages ORDER BY id").all();
+  d.db.close();
+  d.db = openDb(paths(d.dir).db);
+  expect(d.db.query("PRAGMA user_version").get()).toEqual({ user_version: 2 });
+  expect(d.db.query("SELECT * FROM messages ORDER BY id").all()).toEqual(before);
+  expect(board.tag(d.db, as("pike"), m.id, ["old"]).tags).toEqual(["old"]);
+});

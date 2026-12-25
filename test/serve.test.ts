@@ -65,6 +65,11 @@ test("state lists threads in every state, and answers 204 until something change
   const note = (d.db.query("SELECT id FROM messages WHERE body = 'finished'").get() as { id: number }).id;
   const thread = (await (await fetch(`${url}/api/thread/${note}`)).json()) as any[];
   expect(thread.map((m) => m.body)).toEqual(["done one", "finished"]);
+
+  // Each thread carries its tags, and tagging is news to a polling page.
+  board.tag(d.db, pike, held, ["web-app"]);
+  const tagged = await fetch(`${url}/api/state?rev=${encodeURIComponent(s.rev)}`);
+  expect(((await tagged.json()) as any).threads.find((t: any) => t.id === held).tags).toEqual(["web-app"]);
 });
 
 test("state names the page the server sends, so a tab left open from an older build can tell", async () => {
@@ -115,7 +120,7 @@ test("search goes through board.search with the page's filters, and marks the ma
     return { status: res.status, ...((await res.json()) as any) };
   };
   const limit = says("pike", "The rate limit is <b>100</b>/min.", d);
-  const plan = board.post(d.db, pike, { channel: "work", body: "Raise the rate limit before launch" });
+  const plan = board.post(d.db, pike, { channel: "work", body: "Raise the rate limit before launch", tags: ["launch"] });
   const old = board.post(d.db, pike, { channel: "work", body: "rate limit notes from last year" });
   board.claim(d.db, pike, plan.id);
   board.archive(d.db, pike, old.id);
@@ -126,6 +131,8 @@ test("search goes through board.search with the page's filters, and marks the ma
   expect(all.msgs.find((m: any) => m.id === limit.id).snippet).toBe("The \u0001rate\u0002 \u0001limit\u0002 is <b>100</b>/min.");
   expect((await find({ q: "rate limit", channel: "work" })).msgs.map((m: any) => m.id)).toEqual([plan.id]);
   expect((await find({ q: "rate limit", state: "claimed" })).msgs.map((m: any) => m.id)).toEqual([plan.id]);
+  expect((await find({ q: "rate limit", tag: "launch" })).msgs.map((m: any) => m.id)).toEqual([plan.id]);
+  expect((await find({ q: "rate limit", tag: "nothing-has-this" })).msgs).toEqual([]);
   expect((await find({ q: "rate limit", state: "archived" })).msgs.map((m: any) => m.id)).toEqual([old.id]);
   expect((await find({ q: "rate limit", state: "open" })).msgs.map((m: any) => m.id)).toEqual([limit.id]);
   expect((await find({ q: "rate limit", state: "bogus" })).msgs).toHaveLength(2); // an unknown state is the default

@@ -157,7 +157,7 @@ test("doctor reports what is wrong and exits non-zero only for real problems", a
   const check = async () => Object.fromEntries(((await dz(d, ["doctor", "--json"])).json() as { check: string; level: string; detail: string }[]).map((c) => [c.check, c]));
   let c = await check();
   expect(c.supervisor).toMatchObject({ level: "warn" });
-  expect(c.schema).toMatchObject({ level: "ok", detail: "version 1" });
+  expect(c.schema).toMatchObject({ level: "ok", detail: "version 2" });
   expect(c.search).toMatchObject({ level: "ok" });
   expect(c.search!.detail).toMatch(/^SQLite 3\.\d+\.\d+ has FTS5$/);
   expect(c.service).toMatchObject({ level: "ok" });
