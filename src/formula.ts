@@ -11,7 +11,7 @@ export type Conf = {
   permission_mode?: string;
   workspace: string; // worktree | shared | private
   command?: string; // for the `command` harness
-  push_messages?: boolean; // Claude Code only: the human's and the lead's messages reach a running agent
+  push_messages?: boolean; // Claude Code only, on unless false: the human's and the lead's messages reach a running agent
 };
 export type Seed = Partial<Conf> & { persona: string; count: number; schedule: string[] };
 export type Formula = {

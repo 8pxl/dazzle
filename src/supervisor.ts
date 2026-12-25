@@ -94,6 +94,8 @@ export class Supervisor {
   f!: Formula;
   private p: ReturnType<typeof paths>;
   private offsets = new Map<number, number>(); // how far into each run's output we've read
+  private heard = new Map<number, string>(); // when the last command of each run, as far as we've read, came back
+  private late = new Map<number, number[]>(); // messages each run was shown after it had slept
   private over = new Map<number, number>(); // when we first saw each run end a turn; Infinity once rescued
   private minute = "";
 
@@ -171,15 +173,26 @@ export class Supervisor {
     if (end < 0) return;
     this.offsets.set(r.id, from + end + 1);
     const parse = (ADAPTERS[r.harness] ?? ADAPTERS.command!).parse;
-    let context: number | undefined, slept: boolean | undefined, tokens: number | undefined;
+    let context: number | undefined, slept: string | null | undefined, tokens: number | undefined;
     for (const line of buf.subarray(0, end).toString().split("\n")) {
       const e = parse(line);
       if (!e) continue;
       if (e.context !== undefined) context = e.context;
       if (e.sessionId) this.db.run("UPDATE runs SET session_id = ? WHERE id = ?", [e.sessionId, r.id]);
-      // A pushed message the agent has now been shown counts as read, by this run. Not once the run has
-      // slept: the agent has said goodbye and won't act on it, so it wakes the next run instead.
-      if (e.shown && !(slept ??= !!(this.db.query("SELECT slept_at FROM runs WHERE id = ?").get(r.id) as Run).slept_at)) consume(this.db, r.agent, [e.shown], r.id);
+      // A pushed message the agent has now been shown counts as read, by this run. Not one it was shown
+      // after `dazzle sleep` came back: the agent has said goodbye, so it wakes the next run instead,
+      // unless the agent runs another command after all. We may be reading this well after it happened,
+      // so the lines' own times decide.
+      if (e.shown) {
+        if (slept === undefined) slept = (this.db.query("SELECT slept_at FROM runs WHERE id = ?").get(r.id) as Run).slept_at;
+        if (!slept || (this.heard.get(r.id) ?? slept) < slept) consume(this.db, r.agent, [e.shown], r.id);
+        else this.late.set(r.id, [...(this.late.get(r.id) ?? []), e.shown]);
+      }
+      if (e.at) {
+        this.heard.set(r.id, e.at);
+        consume(this.db, r.agent, this.late.get(r.id) ?? [], r.id);
+        this.late.delete(r.id);
+      }
       if (e.over && !this.over.has(r.id)) this.over.set(r.id, Date.now());
       if (e.usd !== undefined) this.db.run("UPDATE runs SET usd = ? WHERE id = ?", [e.usd, r.id]);
       if (e.tokens !== undefined) tokens = (tokens ?? 0) + e.tokens;
@@ -207,9 +220,13 @@ export class Supervisor {
       }
       dropFifos(this.dir, r.agent, r.id);
       this.ingest(r); // what it wrote between the first read and its exit, such as its cost
-      const code = existsSync(exitFile) ? Number(readFileSync(exitFile, "utf8")) : null;
+      // Empty once the process is gone: the disk was full, so nobody knows how it ended.
+      const gone = !r.pid || !alive(r.pid);
+      const code = existsSync(exitFile) && (!gone || statSync(exitFile).size) ? Number(readFileSync(exitFile, "utf8")) : null;
       this.offsets.delete(r.id);
       this.over.delete(r.id);
+      this.heard.delete(r.id);
+      this.late.delete(r.id);
       // Given no prompt, a harness ends well without a word. What woke the run must not be lost with it.
       const unprompted = this.unprompted(r);
       // A run that said goodbye with `dazzle sleep` ended well however its process exited.
@@ -243,13 +260,23 @@ export class Supervisor {
    * The safety net under liveShell, for when a part of it has failed. If the turn was over a while ago,
    * close the harness's input as the shell should have: stop the feeder, which with its sibling is the
    * only child of the run's shell that has the FIFO in its command line. The harness is left to finish
-   * what it is doing. If the harness has not had its prompt after ten times as long, end the run.
+   * what it is doing. An output that stopped in the middle of a line that long ago counts as over too:
+   * the disk was full, and the line that ends the turn may never have been written.
+   * If the harness has not had its prompt after ten times as long, end the run.
    */
   private rescue(r: Run): void {
-    if (Date.now() - (this.over.get(r.id) ?? Infinity) >= GRACE_MS) {
+    const over = this.over.get(r.id) ?? this.cutOff(r) ?? Infinity;
+    if (Date.now() - over >= GRACE_MS) {
       this.over.set(r.id, Infinity);
       if (Bun.spawnSync(["pkill", "-P", String(r.pid), "-f", "[.]fifo"]).exitCode === 0) this.say(`run ${r.id} (${r.agent}) was over but still open; closed its input`);
     } else if (Date.now() - Date.parse(r.started_at) >= 10 * GRACE_MS && this.unprompted(r)) killGroup(r.pid!);
+  }
+
+  /** When a live run's output last grew, if it ends in the middle of a line. */
+  private cutOff(r: Run): number | undefined {
+    if (!existsSync(this.p.run(r.agent, r.id, "stdin"))) return undefined;
+    const out = statSync(this.p.run(r.agent, r.id, "jsonl"), { throwIfNoEntry: false });
+    return out && out.size > (this.offsets.get(r.id) ?? 0) ? out.mtimeMs : undefined;
   }
 
   private start(a: Agent): void {
@@ -273,7 +300,7 @@ export class Supervisor {
       const file = (ext: string) => this.p.run(a.name, id, ext);
       const prompt = buildPrompt(this.db, this.dir, this.f, a, { runId: id, resumed: !!sessionId, cwd, wakes });
       writeAtomic(file("prompt"), prompt);
-      const live = conf.push_messages && adapter.push ? file("fifo") : undefined;
+      const live = conf.push_messages !== false && adapter.push ? file("fifo") : undefined;
       if (live) writeAtomic(file("stdin"), adapter.push!.line(prompt) + "\n");
       const cmd = adapter.command({ promptFile: file("prompt"), sessionId, model: conf.model, effort: conf.effort, permissionMode: conf.permission_mode, command: conf.command, live });
       const env: Record<string, string> = {};
