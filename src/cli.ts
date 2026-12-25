@@ -640,7 +640,7 @@ function parse(argv: string[], cmd: Cmd): Args {
   const bools = ["json", "help", ...(cmd.bools ?? [])], vals = cmd.vals ?? [];
   for (let i = 0; i < argv.length; i++) {
     const m = argv[i]!.match(/^--?([a-z][a-z-]*)(?:=(.*))?$/s);
-    if (!m || a.f["--"]) {
+    if (!m) {
       a._.push(argv[i]!);
       continue;
     }

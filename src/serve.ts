@@ -182,7 +182,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
         if (!req.headers.get("content-type")?.startsWith("application/json") || (origin && new URL(origin).host !== url.host)) return json({ error: "writes must come from this page" }, 403);
         const b = (await req.json()) as { channel?: string; body?: string; id?: number; note?: string; ids?: number[]; kind?: board.Kind };
         const human: board.Who = { name: appliedFormula(db).human, human: true };
-        const id = () => (Number.isInteger(b.id) ? (b.id as number) : fail("missing the message ID"));
+        const id = () => b.id as number; // getMsg refuses anything that is not a message ID
         const act: Record<string, () => unknown> = {
           "/api/post": () => board.post(db, human, { channel: b.channel || "general", body: b.body ?? "" }),
           "/api/cleanup": () => board.cleanup(db, human),

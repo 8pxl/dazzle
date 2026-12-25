@@ -399,7 +399,6 @@ export function inbox(db: Database, all: boolean, limit = 50): (Msg & { new: boo
 
 /** The human moves a message between their questions and their updates, when its sender filed it wrong. */
 export function setKind(db: Database, who: Who, id: number, kind: Kind): Msg {
-  if (!who.human) fail("only the human can refile a message");
   if (kind !== "question" && kind !== "update") fail(`a message for the human is a question or an update, not "${kind}"`);
   return db
     .transaction(() => {

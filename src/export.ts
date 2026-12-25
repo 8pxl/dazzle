@@ -1,5 +1,6 @@
 // `dazzle export`: the whole board as one JSON document, or as Markdown to read.
 import type { Database } from "bun:sqlite";
+import { getMeta } from "./db";
 import type { Formula } from "./formula";
 import { fmtTime } from "./time";
 
@@ -10,7 +11,7 @@ export function exportBoard(db: Database, f: Formula) {
   return {
     dazzle: f.name,
     exported_at: new Date().toISOString(),
-    goal: (db.query("SELECT value FROM meta WHERE key = 'goal'").get() as { value: string } | null)?.value ?? null,
+    goal: getMeta(db, "goal"),
     rules: f.rules,
     agents: db.query("SELECT name, role, status, hired_by, created_at, retired_at FROM agents ORDER BY created_at, rowid").all(),
     messages,

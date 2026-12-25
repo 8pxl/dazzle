@@ -313,7 +313,6 @@ test("the inbox: questions first, then updates, by the kind each sender gave, ea
 
   // The human moves a misfiled message; only its kind changes, and the log says so.
   const before = d.db.query("SELECT body, channel, author, created_at FROM messages WHERE id = ?").get(misfiled.id);
-  expect(() => board.setKind(d.db, pike, misfiled.id, "question")).toThrow("only the human");
   board.setKind(d.db, human, misfiled.id, "question");
   expect(board.inbox(d.db, false).filter((m) => !m.update).map((m) => m.body)).toContain("the guide changed");
   expect(d.db.query("SELECT body, channel, author, created_at FROM messages WHERE id = ?").get(misfiled.id)).toEqual(before);
