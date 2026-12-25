@@ -102,4 +102,16 @@ test("what the guide says in prose holds", async () => {
   expect((await dz(d, ["guide"])).out).toBe(guide.trimEnd() + "\n");
   expect((await dz(d, ["sleep", "--help"])).out).toContain("usage: dazzle sleep [--in DURATION | --until TIME] [--fresh] 'SUMMARY'");
   expect((await dz(d, ["sql", "SELECT sql FROM sqlite_master"], { as: "pike" })).out).toContain("CREATE TABLE agents");
+
+  // "--search finds messages by their words, best match first, and shows the passage that matched,
+  // with each match in [brackets]. Every word must appear, in any form ... With --json, each message also has .snippet"
+  const few = says(d, "pike", "the rate limit is low");
+  const many = says(d, "zebroid", "rate limits, rate limits everywhere", few.id);
+  const s = await dz(d, ["read", "--search", "limit", "--from", "zebroid"], { as: "pike" });
+  expect(s.out).toStartWith(`#${many.id} general · zebroid · `);
+  expect(s.out).toContain("\n  rate [limits], rate [limits] everywhere\n");
+  const hits = (await dz(d, ["read", "--search", '"rate limit" OR throttl*', "--json"], { as: "pike" })).json();
+  expect(hits.map((m: any) => [m.id, m.snippet])).toEqual([[many.id, "[rate limits], [rate limits] everywhere"], [few.id, "the [rate limit] is low"]]);
+  expect((await dz(d, ["read", "--search", "limit", "--resolved"], { as: "pike" })).out).toStartWith("No matches.\n");
+  expect((await dz(d, ["read", "--search", "#"], { as: "pike" })).err).toContain('no word to search for in "#"');
 }, 60_000);

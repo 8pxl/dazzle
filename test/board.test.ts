@@ -1,6 +1,8 @@
 import { afterAll, expect, test } from "bun:test";
 import { retire } from "../src/agents";
 import * as board from "../src/board";
+import { openDb } from "../src/db";
+import { paths } from "../src/dir";
 import { cleanup, dz, mk } from "./helpers";
 
 afterAll(cleanup);
@@ -110,7 +112,7 @@ test("a claim is atomic: of many concurrent claims exactly one wins", async () =
   }
 }, 30_000);
 
-test("reading: unread cursors, archived threads, search", async () => {
+test("reading: unread cursors, archived threads", async () => {
   const d = await mk({ agents: ["pike", "zebroid"] });
   const pike = as("pike");
   const unread = () => {
@@ -130,11 +132,8 @@ test("reading: unread cursors, archived threads, search", async () => {
   board.archive(d.db, pike, a.id);
   const bodies = (f: board.Filter) => board.read(d.db, pike, f).msgs.map((m) => m.body);
   expect(bodies({})).toEqual(["staging is down", "my own post"]);
-  expect(bodies({ search: "rate limit", channel: "general" })).toEqual([]);
-  expect(bodies({ search: "rate limit", channel: "general", all: true })).toEqual(["rate limit is 100/min"]);
+  expect(bodies({ channel: "general", all: true })).toEqual(["rate limit is 100/min", "my own post"]);
   expect(bodies({ thread: a.id })).toEqual(["rate limit is 100/min"]); // asking by ID always works
-  expect(bodies({ search: "100%" })).toEqual([]); // LIKE wildcards in the text are literal
-  expect(bodies({ search: "archived #" })).toEqual([`pike archived #${a.id} "rate limit is 100/min"`]); // search reaches the log
   expect(bodies({ from: "zebroid", channel: "work" })).toEqual(["staging is down"]);
   expect(bodies({ state: "open" })).toEqual(["staging is down", "my own post"]);
 
@@ -142,6 +141,73 @@ test("reading: unread cursors, archived threads, search", async () => {
   for (let i = 0; i < 5; i++) board.post(d.db, as("zebroid"), { channel: "bulk", body: `n${i}` });
   expect(board.read(d.db, pike, { channel: "bulk", limit: 2 })).toMatchObject({ msgs: [{ body: "n3" }, { body: "n4" }], more: 3 });
   expect(board.read(d.db, pike, { unread: true, limit: 2 })).toMatchObject({ msgs: [{ body: "n0" }, { body: "n1" }], more: 3 });
+});
+
+test("search: ranked full-text matches with a snippet, narrowed like read", async () => {
+  const d = await mk({ agents: ["pike", "zebroid"] });
+  const pike = as("pike"), zebroid = as("zebroid");
+  const limit = board.post(d.db, zebroid, { body: "The rate limit is 100/min." });
+  const reply = board.post(d.db, pike, { replyTo: limit.id, body: "Rate-limiting the API again: rate limits everywhere, rate after rate." });
+  const work = board.post(d.db, pike, { channel: "work", body: "Staging is down.\nThe café\tpage too." });
+  const old = board.post(d.db, zebroid, { channel: "work", body: "an old staging plan" });
+  const ids = (q: string, f: board.Filter = {}) => board.search(d.db, pike, q, f).msgs.map((m) => m.id);
+
+  expect(ids("rate")).toEqual([reply.id, limit.id]); // the message that says it most comes first
+  expect(ids("rate limits")).toEqual([reply.id, limit.id]); // every word, stemmed
+  expect(ids('"limit is"')).toEqual([limit.id]); // a phrase
+  expect(ids("stag*")).toEqual([old.id, work.id]); // a prefix; equal ranks put the newest first
+  expect(ids("cafe OR 100")).toEqual(expect.arrayContaining([work.id, limit.id])); // either side, accents ignored
+  expect(ids("cafe 100")).toEqual([]);
+  // Stray syntax is plain text, never an SQL error.
+  for (const q of ['"staging', 'staging "down', "staging:", "(staging", "-staging", "staging OR", "OR staging", "staging)", "staging*  *", "staging AND down"]) expect([q, ids(q).includes(work.id)]).toEqual([q, true]);
+  expect(() => ids("# % *")).toThrow("no word to search for");
+
+  // The snippet is the passage on one line, with the matches marked.
+  const [hit] = board.search(d.db, pike, "cafe", {}, ["<b>", "</b>"]).msgs;
+  expect(hit).toMatchObject({ id: work.id, body: "Staging is down.\nThe café\tpage too.", snippet: "Staging is down. The <b>café</b> page too." });
+
+  // The filters read has. A state keeps the matches in threads in that state, replies included.
+  expect(ids("rate", { from: "zebroid" })).toEqual([limit.id]);
+  expect(ids("staging", { channel: "work", limit: 1 })).toEqual([old.id]);
+  expect(board.search(d.db, pike, "staging", { limit: 1 }).more).toBe(1);
+  expect(ids("rate", { thread: reply.id })).toEqual([reply.id, limit.id]);
+  board.claim(d.db, pike, limit.id);
+  expect(ids("rate", { state: "mine" })).toEqual([reply.id, limit.id]);
+  expect(ids("rate", { state: "open" })).toEqual([]);
+  board.resolve(d.db, pike, work.id, "back up");
+  expect(ids("staging", { state: "resolved" })).toEqual([work.id]);
+  d.db.run("UPDATE messages SET created_at = '2020-01-01T00:00:00.000Z' WHERE id = ?", [old.id]);
+  expect(ids("staging", { channel: "work", since: "2025-01-01T00:00:00.000Z" })).toEqual([work.id]);
+  // Archived threads stay hidden unless all, and the log is searched too.
+  board.archive(d.db, pike, old.id);
+  expect(ids("staging", { channel: "work" })).toEqual([work.id]);
+  expect(ids("staging", { channel: "work", all: true })).toEqual(expect.arrayContaining([work.id, old.id]));
+  expect(board.search(d.db, pike, "archived").msgs.map((m) => m.channel)).toEqual(["log"]);
+});
+
+test("search: the index is derived, built for existing boards and kept in step", async () => {
+  const d = await mk({ agents: ["pike"] });
+  const pike = as("pike");
+  const first = board.post(d.db, pike, { body: "written before the index existed" });
+  // A board from before the index: no index, no trigger. Opening it indexes what is there.
+  d.db.exec("DROP TRIGGER messages_fts_insert; DROP TABLE messages_fts");
+  const before = board.post(d.db, pike, { body: "also written before it" });
+  const messages = () => d.db.query("SELECT * FROM messages ORDER BY id").all();
+  const kept = messages();
+  let db = openDb(paths(d.dir).db);
+  const ids = (q: string) => board.search(db, pike, q).msgs.map((m) => m.id);
+  expect(ids("written before")).toEqual([before.id, first.id]);
+  expect(messages()).toEqual(kept); // building the index changed no message
+  // A board used where SQLite has no FTS5 loses its trigger, so posts there go unindexed.
+  // Back on a SQLite with FTS5 the trigger returns and the index catches up.
+  db.exec("DROP TRIGGER messages_fts_insert");
+  const meanwhile = board.post(db, pike, { body: "posted without the trigger" });
+  db = openDb(paths(d.dir).db);
+  expect(ids("trigger")).toEqual([meanwhile.id]);
+  expect(ids("written before")).toEqual([before.id, first.id]); // nothing indexed twice
+  const back = board.post(db, pike, { body: "posted with the trigger back" });
+  expect(ids("trigger").sort()).toEqual([meanwhile.id, back.id]);
+  expect(() => db.run("INSERT INTO messages_fts (messages_fts, rank) VALUES ('integrity-check', 1)")).not.toThrow(); // the index matches the messages
 });
 
 test("the footer counts what is waiting, and reading clears it", async () => {

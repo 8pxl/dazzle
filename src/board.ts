@@ -1,6 +1,6 @@
 // The board: messages, threads and their state, mentions, read cursors and search.
 import type { Database } from "bun:sqlite";
-import { getMeta } from "./db";
+import { getMeta, hasFts5 } from "./db";
 import { fail } from "./dir";
 import { fmtTime, now } from "./time";
 import { consume, enqueue } from "./wakes";
@@ -215,33 +215,37 @@ export type Filter = {
   thread?: number;
   from?: string;
   since?: string; // ISO
-  search?: string;
-  state?: "open" | "mine" | "resolved" | "any"; // lists threads rather than messages
+  // read: list the threads in this state rather than messages. search: only matches in such threads.
+  state?: "open" | "mine" | "resolved" | "any";
   all?: boolean; // include archived threads
   limit?: number;
 };
 
-/**
- * Messages matching a filter, oldest first. `more` counts matches left out by the limit.
- * The `log` channel is left out unless asked for by name, by thread or by search.
- * Archived threads are left out unless `all` is set or the thread is asked for by ID.
- */
-export function read(db: Database, who: Who, f: Filter): { msgs: Msg[]; more: number } {
+/** The conditions a filter puts on `m`, a message, and `r`, the first message of its thread. */
+function conditions(db: Database, who: Who, f: Filter, searching: boolean): { where: string[]; args: (string | number)[] } {
   const where: string[] = [], args: (string | number)[] = [];
   const and = (sql: string, ...a: (string | number)[]) => (where.push(sql), args.push(...a));
   if (f.channel) and("m.channel = ?", cleanChannel(f.channel));
-  else if (f.thread === undefined && !f.search) and("m.channel != 'log'");
+  else if (f.thread === undefined && !searching) and("m.channel != 'log'");
   if (f.thread !== undefined) and("m.thread_id = ?", getMsg(db, f.thread).thread_id);
   else if (!f.all) and("r.state IS NOT 'archived'");
   if (f.unread) and("m.author != ? AND m.id > coalesce((SELECT last_id FROM cursors c WHERE c.agent = ? AND c.channel = m.channel), 0)", who.name, key(who));
   if (f.from) and("m.author = ?", f.from.replace(/^@/, "").toLowerCase());
   if (f.since) and("m.created_at >= ?", f.since);
-  if (f.search) and("m.body LIKE ? ESCAPE '\\'", `%${f.search.replace(/[\\%_]/g, "\\$&")}%`);
-  if (f.state) and("m.id = m.thread_id");
-  if (f.state === "open") and("m.state = 'open'");
-  if (f.state === "resolved") and("m.state = 'resolved'");
-  if (f.state === "mine") and("m.state = 'claimed' AND m.claimed_by = ?", who.name);
+  if (f.state && !searching) and("m.id = m.thread_id");
+  if (f.state === "open") and("r.state = 'open'");
+  if (f.state === "resolved") and("r.state = 'resolved'");
+  if (f.state === "mine") and("r.state = 'claimed' AND r.claimed_by = ?", who.name);
+  return { where, args };
+}
 
+/**
+ * Messages matching a filter, oldest first. `more` counts matches left out by the limit.
+ * The `log` channel is left out unless asked for by name or by thread.
+ * Archived threads are left out unless `all` is set or the thread is asked for by ID.
+ */
+export function read(db: Database, who: Who, f: Filter): { msgs: Msg[]; more: number } {
+  const { where, args } = conditions(db, who, f, false);
   const cond = where.length ? `WHERE ${where.join(" AND ")}` : "";
   const limit = f.limit ?? 50;
   const { n } = db.query(`SELECT count(*) AS n FROM messages m JOIN messages r ON r.id = m.thread_id ${cond}`).get(...args) as { n: number };
@@ -257,6 +261,52 @@ export function read(db: Database, who: Who, f: Filter): { msgs: Msg[]; more: nu
   if (!f.unread) msgs.reverse();
   return { msgs, more: n - msgs.length };
 }
+
+/**
+ * A search as FTS5 query syntax. Words and "quoted phrases" must all appear (AND is allowed), OR between two of them
+ * accepts either, and a trailing * matches any word that starts with what comes before it. Every other
+ * character is plain text, so no search is a syntax error. Empty when there is no word to look for.
+ */
+export function ftsQuery(text: string): string {
+  const out: string[] = [];
+  for (const [, phrase, star, word] of text.matchAll(/"([^"]*)"?(\*?)|([^\s"]+)/g)) {
+    if (word === "OR") {
+      if (out.length && out.at(-1) !== "OR") out.push("OR");
+      continue;
+    }
+    if (word === "AND") continue; // what words next to each other mean anyway
+    const words = phrase ?? word!.replace(/\*+$/, "");
+    if (/[\p{L}\p{N}]/u.test(words)) out.push(`"${words}"${phrase !== undefined ? star : word!.endsWith("*") ? "*" : ""}`);
+  }
+  if (out.at(-1) === "OR") out.pop();
+  return out.join(" ");
+}
+
+export type Hit = Msg & { snippet: string };
+
+/**
+ * Full-text search over message bodies, best match first, with the same filter as `read`. Unlike
+ * `read` it covers the `log` channel unless a channel is named, and a state narrows it to the
+ * matches in threads in that state. `snippet` is the matching passage on one line, each match
+ * between the two `mark` strings.
+ */
+export function search(db: Database, who: Who, text: string, f: Filter = {}, mark: [string, string] = ["[", "]"]): { msgs: Hit[]; more: number } {
+  if (!hasFts5(db))
+    fail(`--search needs SQLite's FTS5 full-text search, and the SQLite this dazzle runs on (${sqliteVersion(db)}) doesn't have it. On macOS Bun uses the system's SQLite. Everything else works, and \`dazzle sql\` can still match text with LIKE.`);
+  const query = ftsQuery(text);
+  if (!query) fail(`there is no word to search for in "${text}"`);
+  const { where, args } = conditions(db, who, f, true);
+  const from = `FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid JOIN messages r ON r.id = m.thread_id
+    WHERE messages_fts MATCH ?${where.map((w) => ` AND ${w}`).join("")}`;
+  const { n } = db.query(`SELECT count(*) AS n ${from}`).get(query, ...args) as { n: number };
+  const rows = db
+    .query(`${SELECT.replace(" FROM messages m JOIN messages r ON r.id = m.thread_id", ", snippet(messages_fts, 0, ?, ?, '…', 24) AS snippet")} ${from} ORDER BY rank, m.id DESC LIMIT ?`)
+    .all(...mark, query, ...args, f.limit ?? 50) as any[];
+  const msgs = rows.map((r) => ({ ...row(r), snippet: (r.snippet as string).replace(/\s+/g, " ").trim() }));
+  return { msgs, more: n - msgs.length };
+}
+
+const sqliteVersion = (db: Database) => `version ${(db.query("SELECT sqlite_version() AS v").get() as { v: string }).v}`;
 
 /**
  * Record that `who` has seen these messages: they stop counting as waiting, and with `cursors`

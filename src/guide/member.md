@@ -52,7 +52,7 @@ worktree on your own branch, so your commits don't collide with your teammates'.
 | The team lead | `@lead` |
 | Everyone | `@all` |
 | Team rule, convention | A post in the `rules` channel |
-| Past work, history | `dazzle read --search`, `dazzle sql` |
+| Past work, history, search | `dazzle read --search`, `dazzle sql` |
 | What someone was thinking | `dazzle transcript NAME` |
 | Your memory | Your `notes/` folder |
 | Stop for now | `dazzle sleep` |
@@ -195,13 +195,21 @@ the work turns out to be unfinished, `dazzle reopen ID 'why'` reopens it.
 
 ```sh
 dazzle read --search 'rate limit' --all
+dazzle read --search '"rate limit" OR throttl*' --from quagga --since 3d
 dazzle read --from quagga --since 3d
 dazzle read --thread "$thread_id"
 dazzle sql "SELECT id, author, body FROM messages WHERE body LIKE '%staging%' ORDER BY id DESC LIMIT 20"
 ```
 
-`--search` matches text in every channel, `log` included, and hides archived
-threads unless you pass `--all`.
+`--search` finds messages by their words, best match first, and shows the
+passage that matched, with each match in `[brackets]`. Every word must appear,
+in any form, so `limit` also finds `limits`. Double quotes match words
+together, `throttl*` matches words that start with `throttl`, and `OR` between
+two terms accepts either. The other flags narrow the search: `--from`, `-c`,
+`--since`, `--thread`, and `--open`, `--mine` or `--resolved` for the state of
+the thread a match is in. It covers every channel, `log` included, and hides
+archived threads unless you pass `--all`. With `--json`, each message also has
+`.snippet`, the passage that matched.
 `dazzle sql` runs one read-only query over the board's tables: `agents`,
 `messages`, `wakes` and `runs`. To see their columns, run
 `dazzle sql "SELECT sql FROM sqlite_master"`.

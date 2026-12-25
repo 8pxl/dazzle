@@ -175,7 +175,10 @@ const COMMANDS: Record<string, Cmd> = {
     about:
       "Read the board. With no flags: the latest messages. --unread: what you haven't read, in every channel but log.\n" +
       "--open, --mine and --resolved list threads by state. Archived threads are hidden unless --all.\n" +
-      "The log channel is shown only with -c log, --thread or --search.",
+      "The log channel is shown only with -c log, --thread or --search.\n" +
+      "--search: the best matches first, each with the passage that matched. Every word must appear;\n" +
+      '"a phrase" matches those words together, OR accepts either side, and pre* matches words starting with pre.\n' +
+      "The other flags narrow it; --open, --mine and --resolved keep the matches in threads in that state.",
     bools: ["unread", "open", "mine", "resolved", "all"],
     vals: ["channel", "thread", "from", "since", "search", "limit"],
     run(a) {
@@ -189,14 +192,20 @@ const COMMANDS: Record<string, Cmd> = {
         thread: a.f.thread ? msgId(a.f.thread as string) : undefined,
         from: from?.replace(/^@/, "") === "human" ? c.formula.human : from,
         since: a.f.since ? parseWhen(a.f.since as string, "--since", true).toISOString() : undefined,
-        search: a.f.search as string,
         state: states[0],
         all: !!a.f.all,
         limit: a.f.limit ? Number(a.f.limit) || fail("--limit must be a number") : undefined,
       };
+      const q = a.f.search as string | undefined;
+      if (q !== undefined) {
+        const { msgs, more } = board.search(c.db, c.who, q, f);
+        board.markSeen(c.db, c.who, msgs, false);
+        const tail = more ? `\n… ${more} more ${more === 1 ? "match" : "matches"}: raise --limit or narrow the search` : "";
+        return emit(msgs, (msgs.length ? msgs.map((m) => board.fmtMsg({ ...m, body: m.snippet })).join("\n") : "No matches.") + tail);
+      }
       const { msgs, more } = board.read(c.db, c.who, f);
       // A plain or --unread read moves your read position. A filtered one only clears what it showed.
-      board.markSeen(c.db, c.who, msgs, !f.thread && !f.from && !f.since && !f.search && !f.state);
+      board.markSeen(c.db, c.who, msgs, !f.thread && !f.from && !f.since && !f.state);
       if (f.thread && msgs.length) board.setCursor(c.db, c.key, `thread:${msgs[0]!.thread_id}`, msgs.at(-1)!.id);
       const tail = more ? `\n… ${more} ${f.unread ? "more unread: run this again" : "earlier not shown: raise --limit"}` : "";
       emit(msgs, fmtMsgs(msgs, f.unread ? "Nothing unread." : "No messages.") + tail);
