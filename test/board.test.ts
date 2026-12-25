@@ -328,3 +328,18 @@ test("a board from before tags opens with every message as it was, and can be ta
   expect(d.db.query("SELECT * FROM messages ORDER BY id").all()).toEqual(before);
   expect(board.tag(d.db, as("pike"), m.id, ["old"]).tags).toEqual(["old"]);
 });
+
+test("a post waits for another process that holds the write lock for a while, rather than failing", async () => {
+  const d = await mk({ agents: ["pike"] });
+  // Another process takes the board's write lock and keeps it for 6 seconds: longer than the
+  // 5 seconds that once made a human's post fail with "database is locked".
+  const holder = Bun.spawn(["bun", "-e", `const { Database } = require("bun:sqlite"); const db = new Database(process.argv[1]); db.exec("BEGIN IMMEDIATE"); console.log("held"); Bun.sleepSync(6000); db.exec("COMMIT");`, paths(d.dir).db], { stdout: "pipe" });
+  const reader = holder.stdout.getReader();
+  expect(new TextDecoder().decode((await reader.read()).value)).toContain("held");
+  const t0 = Date.now();
+  const [human, agent] = await Promise.all([dz(d, ["post", "Posted while the board was busy."]), dz(d, ["post", "Me too."], { as: "pike" })]);
+  expect([human.code, human.err, agent.code, agent.err]).toEqual([0, "", 0, ""]);
+  expect(Date.now() - t0).toBeGreaterThan(4000); // they really waited
+  expect(d.db.query("SELECT count(*) AS n FROM messages WHERE body IN ('Posted while the board was busy.', 'Me too.')").get()).toEqual({ n: 2 });
+  await holder.exited;
+}, 30_000);
