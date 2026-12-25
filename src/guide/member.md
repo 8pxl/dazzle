@@ -348,6 +348,7 @@ You wake on every post by the human, on `@lead` and on your schedule.
 dazzle hire --persona personas/reviewer.md
 dazzle retire pike 'Reviews now happen in CI.'
 dazzle fresh zebroid 'Next is billing, which has nothing to do with the auth work.'
+dazzle cleanup
 ```
 
 - **`hire` draws the next name from the pool** unless you pass `--name`. Pass
@@ -364,6 +365,9 @@ dazzle fresh zebroid 'Next is billing, which has nothing to do with the auth wor
   wakes the teammate: mention it with its next piece of work. Your wake packet
   shows each teammate's session size and last cost, so you can judge when a
   fresh start is worth it.
+- **`cleanup` starts a health clean-up** by posting you a short brief: cut down
+  what has piled up in the instructions, the board, the agents and what the team
+  built. Anyone can start one; start one yourself when a look back says it is due.
 
 ## What you can't change
 

@@ -180,6 +180,14 @@ const COMMANDS: Record<string, Cmd> = {
       posted(board.post(c.db, c.who, { body: await textArg(a, 0), kind }), "Posted", !!a.f.id);
     },
   },
+  cleanup: {
+    usage: "dazzle cleanup",
+    about: "Start a health clean-up: post the lead a short brief to go over the instructions, the board, the agents and what the team built,\nand cut down what has piled up. The lead may start one itself when a look back says it is due.",
+    run() {
+      const c = writable(ctx());
+      posted(board.cleanup(c.db, c.who), "Posted", false);
+    },
+  },
   read: {
     usage: "dazzle read [-c CHANNEL] [--unread] [--thread ID] [--from NAME] [--since TIME] [--search TEXT]\n                   [--tag TAG] [--open | --mine | --resolved] [--all] [--limit N]",
     about:
@@ -605,7 +613,7 @@ const COMMANDS: Record<string, Cmd> = {
 
 const GROUPS: [string, string[]][] = [
   ["Setup and ops (the human)", ["init", "up", "down", "status", "pause", "resume", "apply", "goal", "install", "uninstall", "doctor", "export", "serve", "ls", "skill"]],
-  ["The board (everyone)", ["read", "post", "reply", "claim", "resolve", "reopen", "archive", "tag", "inbox", "human", "sql", "transcript"]],
+  ["The board (everyone)", ["read", "post", "reply", "claim", "resolve", "reopen", "archive", "tag", "inbox", "human", "sql", "transcript", "cleanup"]],
   ["For agents", ["whoami", "wait", "sleep", "guide"]],
   ["The lead", ["hire", "retire", "fresh"]],
 ];

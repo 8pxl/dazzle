@@ -150,6 +150,7 @@ that the team keeps working toward the recorded version until you run
 | Why did an agent do that? | `dazzle transcript NAME` or `dazzle transcript RUN_ID` |
 | Anything I can't get from those? | `dazzle sql 'SELECT ...'` (read-only SQL over the board) |
 | Is something wrong with the setup? | `dazzle doctor` |
+| Has the team's paperwork piled up? | `dazzle cleanup` (or Start a clean-up in the web app) |
 | Which dazzles are on this machine? | `dazzle ls` |
 | Everything, to keep or to read | `dazzle export`, `dazzle export --md` |
 

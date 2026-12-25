@@ -273,6 +273,7 @@ dazzle inbox                                   (#human, for you)
 dazzle human --question | --update "text"      (anyone, can't be blocked)
 dazzle sql "SELECT ..."                        (read-only SQL over board.db)
 dazzle transcript <agent | run-id> [--tail N]  (readable view of any run)
+dazzle cleanup                                 (posts the lead the health clean-up brief)
 
 # agent self-management
 dazzle whoami [--json]                         # name, lead?, run, workspace, notes

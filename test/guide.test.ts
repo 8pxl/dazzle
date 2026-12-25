@@ -66,6 +66,7 @@ test("every example in the member guide runs", async () => {
   expect(board.getMsg(d.db, thread.id).state).toBe("resolved"); // claimed, resolved, archived, unarchived
   expect(d.db.query("SELECT summary, slept_at IS NOT NULL AS slept FROM runs WHERE id = ?").get(myRun)).toEqual({ summary: "Migrated 3 of 5 pages. Next: billing and profile.", slept: 1 });
   expect(d.db.query("SELECT status FROM agents WHERE name = 'pike'").get()).toEqual({ status: "retired" });
+  expect(d.db.query("SELECT author FROM messages m JOIN tags t ON t.thread_id = m.id WHERE t.tag = 'cleanup' AND m.body LIKE '@lead Health clean-up.%'").get()).toEqual({ author: "quagga" });
   expect(d.db.query("SELECT fresh, fresh_reason FROM runs WHERE id = ?").get(myRun)).toEqual({ fresh: 1, fresh_reason: "Next is billing, which has nothing to do with the auth work." });
   expect(d.db.query("SELECT channel, author, for_human FROM messages WHERE body LIKE 'The beta is ready except%'").get()).toEqual({ channel: "human", author: "zebroid", for_human: "question" });
   expect(d.db.query("SELECT channel, author, mentions, for_human FROM messages WHERE body LIKE 'You can now search%'").get()).toEqual({ channel: "updates", author: "zebroid", mentions: "[]", for_human: "update" });

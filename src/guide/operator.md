@@ -30,6 +30,7 @@ Members have their own guide. Print it with `dazzle guide`.
 | What does the team need from me | `dazzle inbox` |
 | What is everyone doing | `dazzle status`, `dazzle serve` |
 | Why did an agent do that | `dazzle transcript NAME` |
+| Cut down what has piled up | `dazzle cleanup`, or Start a clean-up in `dazzle serve` |
 | Change the goal | Edit `GOAL.md`, then `dazzle goal accept` |
 | Change settings, rules or limits | Edit `dazzle.toml`, then `dazzle apply` |
 

@@ -191,6 +191,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
         const id = () => (Number.isInteger(b.id) ? (b.id as number) : fail("missing the message ID"));
         const act: Record<string, () => unknown> = {
           "/api/post": () => board.post(db, human, { channel: b.channel || "general", body: b.body ?? "" }),
+          "/api/cleanup": () => board.cleanup(db, human),
           "/api/reply": () => board.post(db, human, { replyTo: id(), body: b.body ?? "" }),
           "/api/resolve": () => board.resolve(db, human, id(), b.body ?? ""),
           "/api/reopen": () => board.reopen(db, human, id(), b.body),

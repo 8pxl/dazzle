@@ -363,7 +363,7 @@ const agentName = (a) => `<a class="entry clip" href="#/a/${encodeURIComponent(a
 function indexFrame(r) {
   return `<div class="grid">
     <section class="main all sub">
-      <div class="head all sub"><h1 class="heading">${r.q ? "Search" : "Threads"}</h1><div class="aside"><button class="link" data-act="new">New thread</button></div></div>
+      <div class="head all sub"><h1 class="heading">${r.q ? "Search" : "Threads"}</h1><div class="aside"><button class="link" data-act="new">New thread</button> <button class="opt" data-act="cleanup">Start a clean-up</button></div></div>
       <form class="new compose" id="new" hidden>
         <label class="meta" for="new-channel">Channel</label>
         <input id="new-channel" name="channel" value="${esc(r.channel || "general")}" list="channels" autocomplete="off" autocapitalize="none" spellcheck="false">
@@ -738,6 +738,11 @@ document.addEventListener("click", async (e) => {
     form.hidden = !form.hidden;
     if (!form.hidden) document.getElementById("new-body").focus();
     return;
+  }
+  if (act === "cleanup") {
+    if (!confirm("Start a health clean-up? The lead gets a short brief, and the team goes over the instructions, the board, the agents and what it built.")) return;
+    const j = await sending(b, () => send("/api/cleanup", {}, "new-err"));
+    return j && (location.hash = `#/t/${j.id}`);
   }
   if (act === "refile") return sending(b, () => send("/api/kind", { id: Number(b.dataset.id), kind: b.dataset.kind }, "reply-err"));
   const box = document.getElementById("reply-body"), body = box ? box.value : "";

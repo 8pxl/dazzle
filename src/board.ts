@@ -2,6 +2,7 @@
 import type { Database } from "bun:sqlite";
 import { getMeta, hasFts5 } from "./db";
 import { fail } from "./dir";
+import brief from "./guide/cleanup.md" with { type: "text" };
 import { fmtTime, now } from "./time";
 import { consume, enqueue } from "./wakes";
 
@@ -139,6 +140,9 @@ export function post(db: Database, who: Who, o: { channel?: string; body: string
     })
     .immediate();
 }
+
+/** Start a health clean-up: hand the lead the built-in brief. What follows is ordinary work on the board. */
+export const cleanup = (db: Database, who: Who) => post(db, who, { body: `@lead ${brief}`, tags: ["cleanup"] });
 
 // ---- thread state ----
 
