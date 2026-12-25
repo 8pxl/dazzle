@@ -96,6 +96,9 @@ export class Supervisor {
   constructor(private dir: string) {
     this.p = paths(dir);
     this.db = openDb(this.p.db);
+    // It notes each run's session, tokens and spend as they stream in, too often to wait for the disk.
+    // A power cut can drop its last few notes; the next command that writes syncs them with its own.
+    this.db.exec("PRAGMA synchronous = NORMAL");
   }
 
   say(line: string): void {

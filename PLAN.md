@@ -442,6 +442,9 @@ ends, so the next run is woken for it. A crash requeues wakes as for any run.
 
 - SQLite in WAL mode with `busy_timeout = 30000`. Every write is a short transaction that
   takes the write lock as it begins.
+- A command's or the web app's write is on disk before it is reported (`synchronous = FULL`,
+  one sync a write, none for a read). The supervisor's own notes wait for the next such
+  write or for the system, so a power cut can drop the last of them, never a reported post.
 - Schema versions are tracked in `PRAGMA user_version`, with forward-only migrations.
 - A single-supervisor lock makes a second `dazzle up` refuse to start. The lock
   is an exclusive SQLite transaction on `supervisor/lock.db`, held for the
