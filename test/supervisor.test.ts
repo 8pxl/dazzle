@@ -54,8 +54,10 @@ test("a mention that arrives during a run stays pending and starts the next run"
   // The busy agent is told by the footer of its next command.
   expect((await dz(d, ["whoami"], { as: "pike" })).out).toEndWith("· 1 new mention (general)\n");
   const [r1, r2] = await done(d, "pike", 2);
-  expect(prompt(d, r1!)).not.toContain("@pike second");
-  expect(prompt(d, r2!)).toContain("@pike second");
+  // Run 1 wasn't given the second mention. (Its situation block may still list the new thread.)
+  const given = (p: string) => p.slice(0, p.indexOf("# How things stand"));
+  expect(given(prompt(d, r1!))).not.toContain("@pike second");
+  expect(given(prompt(d, r2!))).toContain("@pike second");
   expect(replies(d, first.id)).toEqual(["pike: got it"]);
   expect(replies(d, second.id)).toEqual(["pike: got it"]);
 }, 30_000);
