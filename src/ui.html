@@ -647,12 +647,27 @@ function draw() {
   fillFrame(r, data);
   chrome(r);
 }
+// The board in an answer. It may hold only what changed since `was`, the board this page had when it
+// asked: a row that did not change is then given as its place in the old list. If the result is not
+// the server's board to the letter, the old one stays, without an id, so the next poll gets all of it.
+function patched(was, j) {
+  if (!j.delta) return j;
+  const s = { ...was };
+  for (const [k, v] of Object.entries(j.delta)) s[k] = Array.isArray(v) ? v.map((row) => (typeof row === "number" ? (was[k] || [])[row] : row)) : v;
+  return sum(JSON.stringify(s)) === j.sum ? s : { ...was, id: 0, rev: "" };
+}
+function sum(text) { // the same function is in serve.ts
+  let h = 0;
+  for (let i = 0; i < text.length; i++) h = (Math.imul(h, 31) + text.charCodeAt(i)) | 0;
+  return h;
+}
 async function poll() {
   if (document.hidden) return;
+  const was = S;
   try {
-    const res = await fetch(`/api/state?rev=${encodeURIComponent(S.rev)}`);
+    const res = await fetch(`/api/state?rev=${encodeURIComponent(was.rev)}&have=${was.id}`);
     if (res.status === 200) {
-      S = await res.json();
+      S = patched(was, await res.json());
       const r = route();
       if (r.view === "thread") fetchThread(r.id);
     }
@@ -665,12 +680,12 @@ async function poll() {
   draw();
 }
 async function send(path, payload, errId) {
-  const err = errId && document.getElementById(errId);
+  const err = errId && document.getElementById(errId), was = S;
   try {
-    const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+    const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...payload, have: was.id }) });
     const j = await res.json();
     if (!res.ok) return err && (err.textContent = j.error), null;
-    S = j.state;
+    S = patched(was, j.state);
     if (j.thread && j.thread[0]) (j.thread.rev = S.rev), threads.set(j.thread[0].thread_id, j.thread);
     if (err) err.textContent = "";
     draw();
