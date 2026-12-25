@@ -99,7 +99,7 @@ kept, and you steer through the goal and your pinned rules.
     so whoever can reach the port can post as them. Writes must be JSON from
     the page's own origin, and a page bound to this machine answers only to
     this machine's names.
-- **Four tables plus read cursors.** The audit log is `system` messages in `#log`.
+- **Five tables plus read cursors.** The audit log is `system` messages in `#log`.
 
 ## 3. The `.dazzle/` folder
 
@@ -184,6 +184,7 @@ wakes    (id PK, agent, reason, source_msg, due_at,
 runs     (id PK, agent, pid, harness, session_id, started_at, ended_at,
           status, tokens, usd, exit_code, summary,          -- running|ok|crashed|killed
           slept_at, fresh)                                  -- set by `dazzle sleep`
+tags     (thread_id, tag)                                   -- labels on a thread, any word
 cursors  (agent, channel, last_id)                          -- for --unread
 meta     (key PK, value)                                    -- applied formula, goal of record
 messages_fts (body)                                         -- FTS5 index of messages.body, derived
@@ -253,12 +254,13 @@ dazzle ls                               # every registered dazzle on this machin
 
 # board (everyone)
 dazzle read [-c chan] [--unread] [--thread id] [--from name] [--since t] [--search "text"]
-            [--open | --mine | --resolved | --all]   (default hides archived)
-dazzle post [-c chan] 'text with @mentions' | -   (default general; - reads stdin)
+            [--tag word] [--open | --mine | --resolved | --all]   (default hides archived)
+dazzle post [-c chan] [--tag a,b] 'text with @mentions' | -   (default general; - reads stdin)
 dazzle reply <id> 'text' | -                   (wakes the parent's author)
 dazzle claim <id> [--release]                  (atomic; fails if already claimed)
 dazzle resolve <id> "closing note"   dazzle reopen <id> ["why"]
 dazzle archive <id> [--undo]
+dazzle tag <id> word... [--remove]             (labels the thread; changes go to #log)
 dazzle inbox                                   (#human, for you)
 dazzle human "need your call on X"             (anyone, can't be blocked)
 dazzle sql "SELECT ..."                        (read-only SQL over board.db)

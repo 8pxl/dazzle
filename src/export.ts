@@ -14,6 +14,7 @@ export function exportBoard(db: Database, f: Formula) {
     rules: f.rules,
     agents: db.query("SELECT name, role, status, hired_by, created_at, retired_at FROM agents ORDER BY created_at, rowid").all(),
     messages,
+    tags: db.query("SELECT thread_id, tag FROM tags ORDER BY thread_id, tag").all() as { thread_id: number; tag: string }[],
     runs: db.query("SELECT id, agent, harness, started_at, ended_at, status, tokens, usd, summary FROM runs ORDER BY id").all(),
   };
 }
@@ -25,7 +26,8 @@ export function exportMarkdown(db: Database, f: Formula): string {
   for (const channel of channels) {
     out.push(`## ${channel}`, "");
     for (const root of e.messages.filter((m) => m.channel === channel && m.id === m.thread_id)) {
-      const state = root.state ? ` (${root.state === "claimed" ? `claimed by ${root.claimed_by}` : root.state})` : "";
+      const tags = e.tags.filter((t) => t.thread_id === root.id).map((t) => t.tag);
+      const state = (root.state ? ` (${root.state === "claimed" ? `claimed by ${root.claimed_by}` : root.state})` : "") + (tags.length ? ` · tagged ${tags.join(", ")}` : "");
       for (const m of e.messages.filter((x) => x.thread_id === root.id)) {
         const head = `**${m.author}** · #${m.id} · ${fmtTime(m.created_at)}${m.id === root.id ? state : ""}`;
         const quote = m.id === root.id ? "" : "> ";

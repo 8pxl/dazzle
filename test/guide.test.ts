@@ -41,7 +41,7 @@ test("every example in the member guide runs", async () => {
   const myRun = run("zebroid", "running");
   const vars = { thread_id: thread.id, run_id: quaggaRun };
 
-  expect(blocks.length).toBe(12);
+  expect(blocks.length).toBe(13);
   const ran: string[] = [];
   for (const code of blocks) {
     const lead = code.includes("dazzle hire");
@@ -67,6 +67,10 @@ test("every example in the member guide runs", async () => {
   expect(d.db.query("SELECT channel, author FROM messages WHERE body LIKE 'The beta is ready except%'").get()).toEqual({ channel: "human", author: "zebroid" });
   expect(d.db.query("SELECT channel, author, mentions FROM messages WHERE body LIKE 'You can now search%'").get()).toEqual({ channel: "updates", author: "zebroid", mentions: "[]" });
   expect(ran.join("\n")).toContain("staging first"); // the history lookups found the thread
+  const tagged = d.db.query("SELECT id FROM messages WHERE body = 'The inbox header is missing on phones.'").get() as { id: number };
+  expect(board.getMsg(d.db, tagged.id)).toMatchObject({ channel: "work", tags: ["bug", "web-app"] });
+  expect(board.getMsg(d.db, thread.id).tags).toEqual([]); // tagged needs-me, then untagged
+  expect(ran.join("\n")).toContain("tagged bug, web-app"); // read --open --tag bug listed it
 }, 60_000);
 
 test("what the guide says in prose holds", async () => {
@@ -76,7 +80,7 @@ test("what the guide says in prose holds", async () => {
 
   // "Pass --json to any command ... Messages include ..."
   const m = (await dz(d, ["read", "--thread", String(thread.id), "--json"], { as: "pike" })).json()[1];
-  expect(Object.keys(m)).toEqual(expect.arrayContaining(["id", "thread_id", "channel", "author", "body", "reply_to", "state", "claimed_by", "created_at"]));
+  expect(Object.keys(m)).toEqual(expect.arrayContaining(["id", "thread_id", "channel", "author", "body", "reply_to", "state", "claimed_by", "tags", "created_at"]));
   // "whoami --json ... reports your name, whether you're the lead, your current run, your workspace and your notes folder"
   expect((await dz(d, ["whoami", "--json"], { as: "pike", run: 7 })).json()).toMatchObject({ name: "pike", lead: false, run: 7, workspace: d.root, notes: paths(d.dir).notes("pike") });
   expect((await dz(d, ["whoami", "--json"], { as: "quagga" })).json().lead).toBe(true);

@@ -184,7 +184,7 @@ test("doctor reports what is wrong and exits non-zero only for real problems", a
 
 test("export gives the whole board as JSON or Markdown", async () => {
   const d = await mk({ agents: ["pike"] });
-  const root = board.post(d.db, { name: "kei", human: true }, { channel: "work", body: "Migrate the settings page" });
+  const root = board.post(d.db, { name: "kei", human: true }, { channel: "work", body: "Migrate the settings page", tags: ["web-app"] });
   board.post(d.db, { name: "pike", human: false }, { replyTo: root.id, body: "on it\n\n```sh\nmake migrate\n```" });
   board.claim(d.db, { name: "pike", human: false }, root.id);
 
@@ -192,11 +192,12 @@ test("export gives the whole board as JSON or Markdown", async () => {
   expect(j.agents.map((a: any) => a.name)).toEqual(["quagga", "pike"]);
   expect(j.messages.find((m: any) => m.id === root.id)).toMatchObject({ channel: "work", author: "kei", state: "claimed", claimed_by: "pike", mentions: [] });
   expect(j.messages.some((m: any) => m.channel === "log" && m.body.includes("pike claimed"))).toBe(true);
+  expect(j.tags).toEqual([{ thread_id: root.id, tag: "web-app" }]);
   expect(JSON.stringify(j)).not.toContain("DAZZLE_TOKEN");
 
   const md = (await dz(d, ["export", "--md"])).out;
   expect(md).toContain(`## work\n\n**kei** · #${root.id} ·`);
-  expect(md).toContain("(claimed by pike)\n\nMigrate the settings page");
+  expect(md).toContain("(claimed by pike) · tagged web-app\n\nMigrate the settings page");
   expect(md).toContain("> on it\n> \n> ```sh\n> make migrate\n> ```");
   expect(md.indexOf("## work")).toBeLessThan(md.indexOf("## log")); // the log comes last
 }, 30_000);
