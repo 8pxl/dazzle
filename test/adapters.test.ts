@@ -29,7 +29,7 @@ test("claude-code: session, cost and a readable transcript come out of its outpu
 test("claude-code: the command never limits turns, resumes when asked, and reads the prompt from the file", () => {
   const c = ADAPTERS["claude-code"]!;
   const fresh = c.command({ promptFile: "/d/it's/1.prompt", model: "opus", effort: "max", permissionMode: "bypassPermissions" });
-  expect(fresh).toBe(`'claude' '-p' '--output-format' 'stream-json' '--verbose' '--model' 'opus' '--effort' 'max' '--permission-mode' 'bypassPermissions' < '/d/it'\\''s/1.prompt'`);
+  expect(fresh).toBe(`'claude' '-p' '--output-format' 'stream-json' '--verbose' '--strict-mcp-config' '--disable-slash-commands' '--model' 'opus' '--effort' 'max' '--permission-mode' 'bypassPermissions' < '/d/it'\\''s/1.prompt'`);
   expect(c.command({ promptFile: "/p", sessionId: "abc" })).toContain(`'--resume' 'abc'`);
   expect(Number(c.env!.BASH_MAX_TIMEOUT_MS)).toBeGreaterThanOrEqual(2 * 60 * 60 * 1000); // a two-hour `dazzle wait` survives
   for (const leaked of ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT"]) expect(c.strip!.test(leaked)).toBe(true);

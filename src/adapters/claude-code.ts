@@ -24,6 +24,10 @@ export const claudeCode: Adapter = {
   command: (o) =>
     [
       "claude", "-p", "--output-format", "stream-json", "--verbose",
+      // An agent gets the built-in tools and nothing of the human's own: not their MCP connectors
+      // and not their skills. Both would ride along in every turn's context, and an unattended
+      // agent has no business holding the human's connected accounts.
+      "--strict-mcp-config", "--disable-slash-commands",
       ...(o.model ? ["--model", o.model] : []),
       ...(o.effort ? ["--effort", o.effort] : []),
       ...(o.permissionMode ? ["--permission-mode", o.permissionMode] : []),

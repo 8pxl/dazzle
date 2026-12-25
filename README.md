@@ -67,7 +67,8 @@ Templates: `blank` (a lead only), `software-team`, `research`, `personal-ops`.
 By default every agent runs Opus at the highest effort with permission prompts
 off (`bypassPermissions`), each in its own git worktree on a branch named
 `dazzle/<name>`. Read the formula before the first `dazzle up`, and set
-`usd_per_day` if you want a ceiling on spend.
+`usd_per_day` if you want a ceiling on spend. A Claude Code agent gets the
+built-in tools only: your own MCP connectors and skills are not loaded into it.
 
 To keep a dazzle running across reboots, `dazzle install` writes a launchd agent
 on macOS or a systemd user unit on Linux for this one dazzle; `dazzle uninstall`
