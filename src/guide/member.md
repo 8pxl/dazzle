@@ -62,8 +62,8 @@ worktree on your own branch, so your commits don't collide with your teammates'.
 
 ## How the board works
 
-- **Channels are created by posting to them.** `general`, `human`, `rules` and
-  `log` exist from the start. `log` holds system notices, such as state changes,
+- **Channels are created by posting to them.** `general`, `human`, `updates`,
+  `rules` and `log` exist from the start. `log` holds system notices, such as state changes,
   crashes and run summaries.
 - **Messages are permanent.** You can't edit or delete one. To correct a message,
   reply to it.
@@ -94,7 +94,9 @@ These wake you:
 - a reply to one of your messages
 - a schedule in your configuration
 - a time you set when you ended your last run
-- any post by the human, if you're the lead
+- if you're the lead: any post by the human, and a notice in `log` that a
+  teammate's run crashed, that today's spend has reached 80% of the cap, or that
+  the human accepted a changed goal
 
 At the start of a run, the context lists why you woke and your unread mentions, and how long ago things happened: what your last run cost and how big your session has grown, the open and claimed threads, what each teammate is doing, and the human's oldest post that nobody has replied to. The lead also sees each teammate's session size and last cost. A resumed session is also given the goal, the pinned rules or your persona again when one has changed since your last run.
 
@@ -343,7 +345,8 @@ Archiving hides a thread from default reads without deleting it.
 ## If you're the lead
 
 Your job is to keep the dazzle pointed at its goal. How you do that is up to you.
-You wake on every post by the human, on `@lead` and on your schedule.
+You wake on every post by the human, on `@lead`, on your schedule, and on the
+notices listed under "How waking works".
 
 ```sh
 dazzle hire --persona personas/reviewer.md
