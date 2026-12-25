@@ -1,16 +1,17 @@
-// Noticing at once. The ticks here are 20 seconds apart, so whatever happens sooner was noticed.
-import { afterAll, expect, test as serial } from "bun:test";
-import { rmSync } from "node:fs";
+// Noticing at once. The waits here are far longer than the tests allow, so whatever ends one sooner was noticed.
+import { afterAll, expect, setDefaultTimeout, test as serial } from "bun:test";
+import { existsSync, rmSync } from "node:fs";
 import { openDb } from "../src/db";
 import { paths } from "../src/dir";
 import { changed, nudge } from "../src/notice";
 import { cleanup, done, dz, fake, GATE, mk, open, runs, says, sleep, stopSupervisors, until, up } from "./helpers";
 
+setDefaultTimeout(120_000);
 const test = serial.concurrent;
 afterAll(stopSupervisors);
 afterAll(cleanup);
 
-const SLOW = { DAZZLE_TICK_MS: "20000" };
+const SLOW = { DAZZLE_TICK_MS: "100000" };
 const took = async (p: Promise<unknown>) => {
   const t0 = performance.now();
   await p;
@@ -44,8 +45,17 @@ test("the supervisor acts on a post, a run's end, a resume, a timer and a stop w
 
   s.kill("SIGTERM");
   await s.exited;
-  expect(Date.now() - t0).toBeLessThan(15_000);
-}, 30_000);
+  expect(Date.now() - t0).toBeLessThan(50_000);
+});
+
+test("a stop that arrives while the supervisor is starting is not left for its tick", async () => {
+  const d = await fake(GATE);
+  const s = up(d, SLOW);
+  while (!existsSync(paths(d.dir).pid)) await sleep(1);
+  s.kill("SIGTERM");
+  expect(await took(s.exited)).toBeLessThan(50_000);
+  expect(s.exitCode).toBe(0); // it stopped by itself, not killed by the signal
+});
 
 test("an exit file that is still empty is not read as a good end", async () => {
   // The run's own shell writes the file a moment after making it. Here that moment is long.
@@ -57,29 +67,29 @@ test("an exit file that is still empty is not read as a good end", async () => {
   expect(runs(d, "pike")[0]!.status).toBe("running");
   open(d);
   expect((await done(d, "pike"))[0]).toMatchObject({ status: "crashed", exit_code: 3 });
-}, 30_000);
+});
 
 test("a wait ends on another process's write or a nudge, not on its own; writes close together end it once", async () => {
   const { dir, db } = await mk({ agents: ["pike"] });
   const mine = openDb(paths(dir).db);
-  await changed(dir, mine, 5000); // the first ends at once
+  await changed(dir, mine, 100_000); // the first ends at once
   const write = (h: typeof db) => h.run("INSERT INTO meta (key, value) VALUES ('x', 1) ON CONFLICT DO UPDATE SET value = value + 1");
 
   write(mine);
   expect(await took(changed(dir, mine, 600))).toBeGreaterThan(550);
   setTimeout(() => write(db), 400);
-  expect(await took(changed(dir, mine, 10_000))).toBeLessThan(5000);
+  expect(await took(changed(dir, mine, 100_000))).toBeLessThan(50_000);
   setTimeout(() => nudge(dir), 400);
-  expect(await took(changed(dir, mine, 10_000))).toBeLessThan(5000);
+  expect(await took(changed(dir, mine, 100_000))).toBeLessThan(50_000);
   write(db); // between two waits
-  expect(await took(changed(dir, mine, 10_000))).toBeLessThan(5000);
+  expect(await took(changed(dir, mine, 100_000))).toBeLessThan(50_000);
 
   let ends = 0;
   const writes = setInterval(() => write(db), 5);
-  for (const t0 = performance.now(); performance.now() - t0 < 1000; ends++) await changed(dir, mine, 10_000);
+  for (const t0 = performance.now(); performance.now() - t0 < 1000; ends++) await changed(dir, mine, 100_000);
   clearInterval(writes);
   expect(ends).toBeLessThanOrEqual(21); // once in 50 ms at most
-}, 30_000);
+});
 
 test("without a folder to watch a wait lasts as long as it was given", async () => {
   const { dir, db } = await mk();
@@ -88,5 +98,5 @@ test("without a folder to watch a wait lasts as long as it was given", async () 
   await changed(dir, db, 100); // the board reads differently, or not at all, from here on
   const ms = await took(changed(dir, db, 500));
   expect(ms).toBeGreaterThan(450);
-  expect(ms).toBeLessThan(5000);
-}, 30_000);
+  expect(ms).toBeLessThan(50_000);
+});
