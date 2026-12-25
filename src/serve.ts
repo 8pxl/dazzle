@@ -54,13 +54,13 @@ function state(db: Database, dir: string, rev = revision(db, dir)) {
     goal: getMeta(db, "goal"),
     rules: f.rules,
     agents: team(db, dir),
-    threads: board.read(db, human, { state: "any", all: true, limit: 500 }).msgs,
+    threads: board.messages(db, human, { state: "any", all: true, limit: 500 }),
     inbox: board.inbox(db, false, 200),
-    log: board.read(db, human, { channel: "log", limit: 200 }).msgs,
+    log: board.messages(db, human, { channel: "log", limit: 200 }),
   };
 }
 
-const thread = (db: Database, id: number) => board.read(db, { name: "", human: true }, { thread: id, limit: 5000 }).msgs;
+const thread = (db: Database, id: number) => board.messages(db, { name: "", human: true }, { thread: id, limit: 5000 });
 
 /** What a persona says the agent is for: the first two sentences of its first paragraph that isn't a heading. */
 export function about(persona: string): string {
@@ -124,7 +124,7 @@ function agent(db: Database, dir: string, name: string) {
   return {
     name, status: a.status, now, woke,
     live: now?.run ? output(db, dir, now.run, 30) : null,
-    holds: board.read(db, { name, human: false }, { state: "mine", limit: 100 }).msgs,
+    holds: board.messages(db, { name, human: false }, { state: "mine", limit: 100 }),
     persona: existsSync(persona) ? readFileSync(persona, "utf8") : "",
     notes: notes(dir, name),
     runs: db.query("SELECT id, status, started_at, ended_at, usd, summary FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 100").all(name),
