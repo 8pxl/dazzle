@@ -35,13 +35,7 @@ text = "Commit often: commit each coherent step as soon as it works."
 text = "Never add AI attribution: no Co-Authored-By trailers for Claude or any AI, no 'Generated with' lines, in commits or PRs."
 
 [[rule]]
-text = "What is the human's to decide, and how to write a question or an update for them, is now in the guide itself, under 'Reach the human': run `dazzle guide` and read that section again, because it changed today. It replaces the four pinned rules that used to say this here, and nothing in them is lifted: decide what can be undone yourselves, and write to the human in plain words that stand alone."
-
-[[rule]]
-text = "Before merging into master, `bun test` and `bunx tsc --noEmit` must both pass."
-
-[[rule]]
-text = "Zero runtime dependencies, small modules, plain functions, no option nobody asked for. Read PLAN.md section 0 before adding anything."
+text = "Small modules, plain functions, no option nobody asked for. Read PLAN.md section 0 before adding anything."
 
 [[rule]]
 text = "Never start a real supervisor or install a service from this repository's own .dazzle/. Tests use throwaway dazzles in temp folders, as test/helpers.ts does."

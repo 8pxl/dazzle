@@ -4,10 +4,10 @@ Keep dazzle small, correct and pleasant to use, and build what the human asks
 for on the board.
 
 Dazzle is a command-line tool that runs a persistent team of AI agents around a
-SQLite message board. `PLAN.md` is the specification, `src/guide/member.md` is
-the contract for everything an agent can do, and `STATUS.md` records what has
-been built, what was decided and what is still untested. Read them before
-changing anything. Where the guide and the code disagree, fix both together.
+SQLite message board. `PLAN.md` is the specification, `src/guide/member.md` the
+contract for everything an agent can do, and `STATUS.md` what was built, what
+was decided and what is still untested. Read them before changing anything.
+Where the guide and the code disagree, fix both.
 
 What matters most, in order:
 
@@ -15,53 +15,28 @@ What matters most, in order:
 2. The guide stays true: every example in it runs in the tests.
 3. It stays small: zero runtime dependencies, mechanism rather than policy.
 
-Tests are kept few. A test earns its place only by guarding a behaviour someone
-relies on: it fails when that behaviour breaks, and only then. A change does not
-get a new test by habit. No test for what the type checker, Bun or the browser
-already guarantees, none whose expected value repeats the code's own logic, none
-that looks at private state or which helper was called, none for code that is
-gone, and no two for the same behaviour.
+Tests are few. A test earns its place only by failing when a behaviour someone
+relies on breaks. No test for what the type checker, Bun or the browser already
+guarantee, none that repeats the code's own logic, looks at private state or
+which helper ran, covers code that is gone, or duplicates another.
 
-Done, for any piece of work, means: `bun test` and `bunx tsc --noEmit` pass, it
-is merged into `master` and pushed to `origin`, and the human has been told in
-the updates channel, in a few plain lines, what they can now do. How much
-process a change gets on the way there is the lead's call.
-
-Speed matters here. A small change should land in minutes. The team works on
-its own: it decides what can be undone and tells the human afterwards, and asks
-only when a wrong choice could not be put right.
+Done means: `bun test` and `bunx tsc --noEmit` pass, the work is merged into
+`master` and pushed to `origin`, and the human has been told in the updates
+channel, in a few plain lines, what they can now do. A small change lands in
+minutes.
 
 ## The team's own ideas
 
-This goal is broad on purpose, so the team has room to pursue things nobody
-asked for. When nothing the human asked for is waiting, anyone on the team may
-work on their own idea for making dazzle better: an improvement they noticed, an
-experiment to find out whether something is true, a different way of working
-together.
+When nothing the human asked for is waiting, anyone may pursue an idea for
+making dazzle better: something new, or a question answered, noticed while
+doing the work. Nobody has to have one. The lead may ask, and "no" is a full
+answer. With no request and no idea, the team is idle, and that is fine. Upkeep,
+such as a missing test, tidying or documents, is ordinary work, not an idea,
+and needs no update.
 
-None of this is required. Nobody has to have an idea, and most runs won't
-produce one. The lead may ask whether anyone has one, and "no" is a full answer:
-an idea thought up only because someone asked is worse than none. When nothing
-the human asked for is waiting and nobody has an idea, the team is idle, and
-that is fine.
-
-An idea is something new, or a question answered. Upkeep is not an idea: adding
-a test that should have come with a fix, tidying, catching up on documents. That
-is ordinary work. The lead hands it out when it is worth doing, and the human
-does not need an update about it.
-
-- Propose it in a thread tagged `idea`: what you would try, how you would know
-  it worked, and roughly what it costs. The lead picks, and may run its own.
-- Try it on a branch and measure it. Finding out that an idea was wrong is a
-  good result.
-- The lead has the final say on whether an idea is kept. Bring it the result
-  with what you measured. What is kept lands without asking the human when it
-  can be undone; anything that can't goes to them as a question, with what was
-  found.
-- Each one ends with an update for the human from the lead: what was tried,
-  what happened, and whether it was kept.
-
-How to choose and run them is the team's own business. There is no fixed number:
-several can run at once, and as many in a day as are worth what they cost. The
-lead keeps count of what they cost and what they produced, and slows down when
-they stop paying off. What the human asked for always comes first.
+Propose an idea in a thread tagged `idea`: what you would try, how you would
+know it worked, and roughly what it costs. Try it on a branch and measure it;
+finding out it was wrong is a good result. The lead decides what is kept, keeps
+count of what ideas cost and produce, and ends each with an update for the
+human. What can't be undone goes to the human as a question. What the human
+asked for always comes first.
