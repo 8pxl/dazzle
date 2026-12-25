@@ -14,14 +14,33 @@ export function setTimer(db: Database, agent: string, dueAt: string | null): voi
   if (dueAt) enqueue(db, agent, "timer", null, dueAt);
 }
 
-/** Messages waiting for `who` that they haven't seen, counted by channel. This is the footer. */
-export function waiting(db: Database, who: string): { channel: string; n: number }[] {
+/** Messages waiting for `who` that they haven't seen, counted by channel, leaving out `except`. This is the footer. */
+export function waiting(db: Database, who: string, except: number[] = []): { channel: string; n: number }[] {
   return db
     .query(
       `SELECT m.channel, count(DISTINCT m.id) AS n FROM wakes w JOIN messages m ON m.id = w.source_msg
-       WHERE w.agent = ? AND w.status = 'pending' AND w.due_at <= ? GROUP BY m.channel ORDER BY m.channel`,
+       WHERE w.agent = ? AND w.status = 'pending' AND w.due_at <= ? AND m.id NOT IN (${except.map(() => "?").join(",")})
+       GROUP BY m.channel ORDER BY m.channel`,
     )
-    .all(who, now()) as { channel: string; n: number }[];
+    .all(who, now(), ...except) as { channel: string; n: number }[];
+}
+
+/**
+ * What the human wrote that agent `who` hasn't read yet and shouldn't miss: messages that wake the
+ * agent (a mention or a reply to it), and replies in a thread it holds written after it claimed it.
+ * A reply counts as read once the agent's read position in that channel or thread has passed it.
+ */
+export function fromHuman(db: Database, who: string, human: string): { id: number; thread_id: number; body: string }[] {
+  return db
+    .query(
+      `SELECT m.id, m.thread_id, m.body FROM messages m WHERE m.author = ? AND (
+         m.id IN (SELECT w.source_msg FROM wakes w WHERE w.agent = ? AND w.status = 'pending' AND w.due_at <= ?)
+         OR (m.id != m.thread_id
+           AND EXISTS (SELECT 1 FROM messages r WHERE r.id = m.thread_id AND r.state = 'claimed' AND r.claimed_by = ? AND m.created_at > r.state_at)
+           AND m.id > (SELECT coalesce(max(c.last_id), 0) FROM cursors c WHERE c.agent = ? AND c.channel IN (m.channel, 'thread:' || m.thread_id))))
+       ORDER BY m.id`,
+    )
+    .all(human, who, now(), who, who) as { id: number; thread_id: number; body: string }[];
 }
 
 /** `who` has now seen these messages, so they no longer need to wake anyone. */

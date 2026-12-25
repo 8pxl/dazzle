@@ -11,7 +11,7 @@ import { agentConf, appliedFormula, type Formula } from "./formula";
 import memberGuide from "./guide/member.md" with { type: "text" };
 import operatorGuide from "./guide/operator.md" with { type: "text" };
 import { duration, fmtDuration, fmtTime, parseWhen } from "./time";
-import { overBudget, setTimer, spentToday, waiting } from "./wakes";
+import { fromHuman, overBudget, setTimer, spentToday, waiting } from "./wakes";
 
 type Args = { _: string[]; f: Record<string, string | true> };
 type Cmd = { usage: string; about: string; bools?: string[]; vals?: string[]; run: (a: Args) => void | Promise<void> };
@@ -629,11 +629,16 @@ async function main(): Promise<void> {
   await cmd.run(a);
 
   // The footer: what arrived for you while you were busy. In --json mode it goes to stderr.
+  // The human's own words, which an agent mustn't read past, are shown by their first line.
   if (!cached) return;
-  const w = waiting(cached.db, cached.key);
+  const human = cached.formula.human;
+  const heard = cached.who.human ? [] : fromHuman(cached.db, cached.key, human);
+  const w = waiting(cached.db, cached.key, heard.map((m) => m.id));
   const n = w.reduce((sum, r) => sum + r.n, 0);
-  const line = n ? `· ${n} new ${n === 1 ? "mention" : "mentions"} (${w.map((r) => r.channel).join(", ")})${cached.who.human ? ": dazzle inbox" : ""}` : cached.who.human ? "" : "· no new mentions";
-  if (line && (!machine || n)) (machine ? console.error : console.log)(line);
+  const lines = heard.map((m) => `· ${human} in #${m.thread_id}: ${m.body.trim().split("\n")[0]}`);
+  if (n) lines.push(`· ${n} new ${n === 1 ? "mention" : "mentions"} (${w.map((r) => r.channel).join(", ")})${cached.who.human ? ": dazzle inbox" : ""}`);
+  else if (!cached.who.human && !heard.length) lines.push("· no new mentions");
+  if (lines.length && (!machine || n || heard.length)) (machine ? console.error : console.log)(lines.join("\n"));
 }
 
 main().catch((e) => {

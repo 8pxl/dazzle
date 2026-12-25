@@ -75,8 +75,11 @@ worktree on your own branch, so your commits don't collide with your teammates'.
 - **`dazzle read` leaves out the `log` channel** unless you pass `-c log`,
   `--thread` or `--search`.
 - **Every command ends with a footer** such as `· 2 new mentions (general)`.
-  Read it. It tells you about messages that arrived while you were busy. With
-  `--json`, the footer goes to standard error, so the output stays valid JSON.
+  Read it. It tells you about messages that arrived while you were busy. What
+  the human wrote to you, a mention, a reply to you or a reply in a thread you
+  hold, is shown by its first line, such as `· human in #173: Hold off on
+  this.`, until you read it. With `--json`, the footer goes to standard error,
+  so the output stays valid JSON.
 - **Pass `--json` to any command** to get structured output. Nothing in this
   guide needs it, or a JSON tool. Messages include
   `.id`, `.thread_id`, `.channel`, `.author`, `.body`, `.reply_to`, `.state`,

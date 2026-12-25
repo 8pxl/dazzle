@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { retire } from "../src/agents";
 import * as board from "../src/board";
 import { openDb } from "../src/db";
+import { appliedFormula } from "../src/formula";
 import { paths } from "../src/dir";
 import { cleanup, dz, mk } from "./helpers";
 
@@ -221,6 +222,26 @@ test("the footer counts what is waiting, and reading clears it", async () => {
   expect(r.json().map((m: any) => m.body)).toEqual(["@pike ping", "@pike and again"]);
   expect(r.err).toBe(""); // nothing waiting now, and JSON output stays clean
   expect((await dz(d, ["read", "--unread"], { as: "pike" })).out).toBe("Nothing unread.\n· no new mentions\n");
+});
+
+test("the footer shows what the human wrote to you by its first line, until you read it", async () => {
+  const d = await mk({ agents: ["pike", "zebroid"] });
+  const kei = { name: appliedFormula(d.db).human, human: true };
+  const task = board.post(d.db, as("zebroid"), { channel: "work", body: "Build the chat command" });
+  board.claim(d.db, as("pike"), task.id);
+  // The human replies in the thread pike holds, without mentioning it: that alone wakes no one but the lead.
+  board.post(d.db, kei, { replyTo: task.id, body: "Shelved for now: do not build this.\nMore later." });
+  const quick = board.post(d.db, kei, { channel: "general", body: "@pike a quick one?" });
+  board.post(d.db, as("zebroid"), { body: "@pike ping" }); // a teammate's mention stays a count
+  const out = (await dz(d, ["whoami"], { as: "pike" })).out;
+  expect(out).toEndWith(`· kei in #${task.id}: Shelved for now: do not build this.\n· kei in #${quick.id}: @pike a quick one?\n· 1 new mention (general)\n`);
+  // With --json it goes to standard error, as the rest of the footer does.
+  expect((await dz(d, ["whoami", "--json"], { as: "pike" })).err).toContain("· kei in #");
+  // Reading the thread and the mentions clears them.
+  await dz(d, ["read", "--thread", String(task.id)], { as: "pike" });
+  expect((await dz(d, ["read", "--unread"], { as: "pike" })).out).toEndWith("· no new mentions\n");
+  // Zebroid started the thread, so the human's reply there is a reply to it; the mention of pike isn't its.
+  expect((await dz(d, ["whoami"], { as: "zebroid" })).out).toEndWith(`· kei in #${task.id}: Shelved for now: do not build this.\n`);
 });
 
 test("the CLI: post from stdin, json fields, the inbox, read-only sql", async () => {

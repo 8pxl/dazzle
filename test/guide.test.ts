@@ -94,6 +94,11 @@ test("what the guide says in prose holds", async () => {
   const j = await dz(d, ["whoami", "--json"], { as: "pike" });
   expect(j.err).toBe("· 1 new mention (general)\n");
   expect(() => j.json()).not.toThrow();
+  // "What the human wrote to you ... is shown by its first line ... until you read it."
+  const hold = await dz(d, ["post", "-c", "general", "--id", "@pike hold off on this.\nDetails below."]);
+  expect((await dz(d, ["whoami"], { as: "pike" })).out).toContain(`· kei in #${hold.out.trim()}: @pike hold off on this.\n`);
+  await dz(d, ["read", "--unread"], { as: "pike" });
+  expect((await dz(d, ["whoami"], { as: "pike" })).out).not.toContain("· kei in #");
   // "post --id and reply --id print only the new message's ID", even with something waiting.
   const id = await dz(d, ["post", "--id", "a new thread"], { as: "pike" });
   expect(id.out).toMatch(/^\d+\n$/);
