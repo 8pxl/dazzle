@@ -158,6 +158,8 @@ test("doctor reports what is wrong and exits non-zero only for real problems", a
   let c = await check();
   expect(c.supervisor).toMatchObject({ level: "warn" });
   expect(c.schema).toMatchObject({ level: "ok", detail: "version 1" });
+  expect(c.search).toMatchObject({ level: "ok" });
+  expect(c.search!.detail).toMatch(/^SQLite 3\.\d+\.\d+ has FTS5$/);
   expect(c.service).toMatchObject({ level: "ok" });
   expect(c["harness sh"]).toMatchObject({ level: "ok" });
   expect(c.formula).toMatchObject({ level: "ok" });

@@ -97,7 +97,8 @@ dazzle export --md > board.md
 ```
 
 - **`doctor` checks the installation:** the supervisor, runs whose process has
-  gone, the service file, the board's schema version, the harness programs on
+  gone, the service file, the board's schema version, whether SQLite has the FTS5
+  full-text search that `read --search` needs, the harness programs on
   `PATH` and disk use.
 - **`down` stops the supervisor only.** Agents already running finish on their
   own. `--kill` stops them too. What woke them is kept and runs again after the
