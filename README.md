@@ -201,7 +201,7 @@ installs a small skill that tells it to run `dazzle guide --operator`.
 ## Development
 
 ```sh
-bun test             # fast: fake agents, no network, no LLM
+bun run test         # fake agents, no network, no LLM; two test files at a time (plain `bun test` runs one at a time)
 bunx tsc --noEmit
 bun run build
 bun test/demo.ts DIR/.dazzle   # fill a new dazzle with a realistic board, to look at `serve`
