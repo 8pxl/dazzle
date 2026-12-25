@@ -379,7 +379,7 @@ function indexFrame(r) {
     <aside class="rail"><div class="head"><h2 class="heading">Team</h2><span class="meta muted" id="rail-count"></span></div><div class="colhead meta"><span>Agent</span><span>Now</span></div><div id="rail-rows"></div></aside>
   </div>`;
 }
-function indexFill(r) {
+function indexFill(r, found) {
   const here = S.threads.filter((t) => (!r.channel || t.channel === r.channel) && (!r.tag || t.tags.includes(r.tag)));
   const shown = here.filter((t) => inState(t, r.state)).sort((a, b) => b.last_id - a.last_id);
   const channels = [...new Set(S.threads.map((t) => t.channel))].sort();
@@ -400,7 +400,6 @@ function indexFill(r) {
 }
 
 // ---- search: the index's rows, one per matching message, best match first ----
-let found = null, finding = ""; // the last answer from /api/search, and the request in flight
 const searchKey = (r) => indexHref(r).replace(/^#\/\?/, "");
 const marked = (s) => esc(s).replace(/\u0001/g, "<mark>").replace(/\u0002/g, "</mark>");
 function hits(f) {
@@ -410,19 +409,6 @@ function hits(f) {
       cls: m.state, no: num(m.id), chan: esc(m.channel), state: stateText(m), last: when(m.created_at),
       title: `<span class="entry hit">${marked(m.snippet)}</span><span class="meta muted">${esc(m.author)}</span>`,
     })).join("") + more : '<p class="empty all">No matches. Every word must appear; OR between two words accepts either.</p>';
-}
-async function fetchSearch(key) {
-  const rev = S.rev;
-  if (finding === key + rev) return;
-  finding = key + rev;
-  try {
-    found = { key, rev, ...(await (await fetch(`/api/search?${key}`)).json()) };
-  } catch {
-    found = { key, rev, error: "Could not reach dazzle serve." };
-  }
-  finding = "";
-  const r = route();
-  if (r.view === "index" && r.q && searchKey(r) === key) draw();
 }
 
 // ---- inbox ----
@@ -487,8 +473,9 @@ function teamFill() {
 }
 
 // ---- an agent, and one run ----
-const pages = new Map(); // API path -> { at, rev, data }, for the agent and run views
-const pageOf = (r) => (r.view === "agent" ? `/api/agent/${encodeURIComponent(r.name)}` : `/api/run/${r.id}`);
+const pages = new Map(); // API path -> { at, rev, data }, for the agent, run and search views
+const pageOf = (r) =>
+  r.view === "agent" ? `/api/agent/${encodeURIComponent(r.name)}` : r.view === "run" ? `/api/run/${r.id}` : r.view === "index" && r.q ? `/api/search?${searchKey(r)}` : "";
 const running = (r, d) => (r.view === "agent" ? !!d.live : d.run && d.run.status === "running");
 let fetching = "";
 async function fetchPage(path) {
@@ -506,7 +493,7 @@ async function fetchPage(path) {
   pages.set(path, { at: Date.now(), rev, data });
   fetching = "";
   const r = route();
-  if ((r.view === "agent" || r.view === "run") && pageOf(r) === path) draw();
+  if (pageOf(r) === path) draw();
 }
 const took = (run) => span((run.ended_at ? Date.parse(run.ended_at) : Date.now()) - Date.parse(run.started_at));
 function output(t) {
@@ -645,18 +632,13 @@ function draw() {
     r.view = "thread";
   }
   let data;
-  if (r.view === "agent" || r.view === "run") {
-    // Drawn once its answer is here; asked again when the board changes, and every poll while the run is live.
-    const path = pageOf(r), got = pages.get(path);
+  const path = pageOf(r);
+  if (path) {
+    // An agent, a run or a search is drawn once its answer is here; asked again when the board changes, and every poll while a run is live.
+    const got = pages.get(path);
     if (!got || got.rev !== S.rev || (running(r, got.data) && Date.now() - got.at > 1500)) fetchPage(path);
     if (!got) return frame || chrome(r);
     data = got.data;
-  }
-  if (r.view === "index" && r.q) {
-    // Like a thread, a search is drawn once its answer is here, and asked again when the board changes.
-    const key = searchKey(r);
-    if (!found || found.key !== key || found.rev !== S.rev) fetchSearch(key);
-    if (!found || found.key !== key) return frame || chrome(r);
   }
   const [makeFrame, fillFrame] = VIEWS[r.view];
   if (!frame || frame.hash !== location.hash) {
