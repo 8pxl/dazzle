@@ -8,7 +8,7 @@ import { roster } from "../src/agents";
 import { post } from "../src/board";
 import { paths } from "../src/dir";
 import { appliedFormula } from "../src/formula";
-import { fireSchedules, lockHeld } from "../src/supervisor";
+import { down, fireSchedules, lockHeld } from "../src/supervisor";
 import { spentToday } from "../src/wakes";
 import { cleanup, type Dazzle, done, dz, ECHO, fake, GATE, mk, open, promptOf as prompt, runs, says, sleep, stopSupervisors, until, up } from "./helpers";
 
@@ -166,6 +166,15 @@ serial("a probe reading the lock at the instant a supervisor starts neither bloc
   expect(s.exitCode).toBe(null);
   expect(lockHeld(d.dir)).toBe(true);
   expect((await dz(d, ["down"])).out).toContain("Supervisor stopped.");
+  // `down` in the gap between a supervisor taking the lock and writing its pid still stops it.
+  const lock = new Database(paths(d.dir).lock);
+  lock.exec("BEGIN EXCLUSIVE");
+  const sup = Bun.spawn(["sleep", "60"]);
+  const stopping = down(d.dir, false);
+  writeFileSync(paths(d.dir).pid, String(sup.pid));
+  await sup.exited;
+  lock.close();
+  expect((await stopping).stopped).toBe(true);
 });
 
 test("sleep sets the next wake, and a run that lingers after sleep is stopped", async () => {

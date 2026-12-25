@@ -327,10 +327,10 @@ export async function up(dir: string): Promise<void> {
   } catch {
     fail(`a supervisor is already running for this dazzle${existsSync(p.pid) ? ` (pid ${readFileSync(p.pid, "utf8")})` : ""}`);
   }
-  writeAtomic(p.pid, String(process.pid));
-  const s = new Supervisor(dir);
   let stop = false;
   for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => (stop = true));
+  writeAtomic(p.pid, String(process.pid)); // after the handlers, so whoever reads it can stop us cleanly
+  const s = new Supervisor(dir);
   s.boot();
   s.say(`supervisor up (pid ${process.pid})`);
   while (!stop) {
@@ -360,9 +360,17 @@ export async function daemon(dir: string): Promise<number> {
 
 /** Stop the supervisor. Runs keep going unless `kill` is set. */
 export async function down(dir: string, kill: boolean): Promise<{ stopped: boolean; runs: number }> {
-  const pid = supervisorPid(dir);
-  if (pid) process.kill(pid, "SIGTERM");
-  for (let i = 0; i < 200 && lockHeld(dir); i++) await new Promise((r) => setTimeout(r, 50));
+  // A supervisor writes its pid just after taking the lock, so keep reading it until one is signalled.
+  let pid: number | null = null;
+  for (let i = 0; i < 200 && lockHeld(dir); i++) {
+    const seen = supervisorPid(dir);
+    if (seen && seen !== pid) {
+      try {
+        process.kill((pid = seen), "SIGTERM");
+      } catch {} // a pid left by a supervisor that was killed: the new one writes its own
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
   if (lockHeld(dir)) fail(`the supervisor (pid ${pid}) didn't stop`);
   const db = openDb(paths(dir).db);
   const runs = db.query("SELECT id, pid FROM runs WHERE status = 'running'").all() as { id: number; pid: number | null }[];
