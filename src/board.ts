@@ -133,7 +133,7 @@ export function post(db: Database, who: Who, o: { channel?: string; body: string
       // Who this wakes, and why. A later reason replaces an earlier one for the same person.
       const wakes = new Map<string, string>();
       if (who.human && t.lead) wakes.set(t.lead, "human");
-      if (channel === "human" || kind) wakes.set("human", "mention");
+      if (kind) wakes.set("human", "mention");
       if (parent && parent.kind === "post") wakes.set(t.all.has(parent.author) ? parent.author : "human", "reply");
       for (const n of names) wakes.set(n, "mention");
       wakes.delete(key(who));
