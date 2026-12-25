@@ -27,24 +27,26 @@ const pushedText = (m: Pushed, human: string) =>
   `[dazzle: message #${m.id}] From ${m.author === human ? "the human" : `${m.author}, the lead`}, in ${m.channel}${m.reply_to ? ` (a reply to #${m.reply_to})` : ""}, while you were working:\n\n${m.body}\n\nRead it now and act on it: it may change what you are doing. It counts as read; there is no need to fetch it again.`;
 
 /**
- * The shell for a run that takes messages while it works. The harness reads a FIFO, which a small
- * loop in the run's own shell fills from the input file: the prompt, then each line the supervisor
- * appends. The loop ends when the output shows the turn is over, which closes the harness's input
- * so it exits. Everything is in the run's process group, so the run needs no supervisor to finish.
- * The loop starts once both ends of the FIFO are open, and removes it then: however the run ends,
- * nothing is left behind.
+ * The shell for a run that takes messages while it works. The harness reads a FIFO, fed from the
+ * input file: the prompt, then each line the supervisor appends. A second `tail` hands the output to
+ * `grep`, and the line that shows the turn is over stops both tails, which closes the harness's input
+ * so it exits. All of them sleep until there is something to read. Everything is in the run's process
+ * group, so the run needs no supervisor to finish.
+ * The feeder passes on whole lines only, so stopping its tail never leaves the harness half a message.
+ * The tails write to FIFOs of their own so that the shell knows their pids: a tail left alone notices
+ * that its reader is gone only when it next has something to write. Each FIFO is removed once both
+ * its ends are open, or at the end if the harness died before that: nothing is left behind.
  */
-const liveShell = (cmd: string, input: string, fifo: string, out: string, exit: string, done: string) =>
-  `mkfifo ${fifo} || { echo 1 > ${exit}; exit; }
-(rm -f ${fifo}; n=0; while :; do
-  t=$(($(wc -l < ${input})))
-  if [ "$t" -gt "$n" ]; then tail -n +$((n + 1)) ${input} | head -n $((t - n)); n=$t; fi
-  tail -c 1000000 ${out} 2>/dev/null | grep -Eq ${shq(done)} && break
-  sleep 1
-done) > ${fifo} &
-feed=$!
+export const liveShell = (cmd: string, input: string, fifo: string, out: string, exit: string, done: string) =>
+  `mkfifo ${fifo} ${fifo}.in ${fifo}.out || { rm -f ${fifo} ${fifo}.in ${fifo}.out; echo 1 > ${exit}; exit; }
+: > ${out}
+tail -n +1 -f ${input} > ${fifo}.in & tail_in=$!
+tail -n +1 -f ${out} > ${fifo}.out & tail_out=$!
+(rm -f ${fifo} ${fifo}.in; while IFS= read -r line; do printf '%s\\n' "$line"; done) < ${fifo}.in > ${fifo} & feed=$!
+(rm -f ${fifo}.out; grep -Eq ${shq(done)}; kill $tail_in $tail_out) < ${fifo}.out & scan=$!
 ${cmd} > ${out} 2>&1; code=$?
-kill $feed 2>/dev/null
+kill $tail_in $tail_out $feed $scan 2>/dev/null
+rm -f ${fifo} ${fifo}.in ${fifo}.out
 echo $code > ${exit}`;
 
 const alive = (pid: number) => {

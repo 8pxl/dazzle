@@ -411,9 +411,9 @@ ended.
 
 **Messages pushed into a running agent (`push_messages`, Claude Code only, off by
 default).** An adapter with `push` can take input while it works. The run reads
-its stdin from a FIFO, `runs/<id>.fifo`, which a small loop in the run's own
-shell fills from `runs/<id>.stdin`: the prompt as the first line, then whatever
-the supervisor appends. The loop ends when the output shows the turn's result,
+its stdin from a FIFO, `runs/<id>.fifo`, which the run's own shell fills from
+`runs/<id>.stdin` with `tail -f`: the prompt as the first line, then whatever the
+supervisor appends. A second `tail -f` watches the output for the turn's result,
 which closes the harness's input so it exits; it needs no supervisor to finish.
 Each tick the supervisor pushes the pending wakes of a running, not yet slept
 agent whose message is from the human or the lead (teammates' mentions wait as

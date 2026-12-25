@@ -2,13 +2,14 @@
 // `command` harness. No network and no LLM.
 import { afterAll, expect, setDefaultTimeout, test as serial } from "bun:test";
 import { Database } from "bun:sqlite";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { roster } from "../src/agents";
 import { post } from "../src/board";
-import { paths } from "../src/dir";
+import { paths, shq } from "../src/dir";
 import { appliedFormula } from "../src/formula";
-import { down, fireSchedules, lockHeld } from "../src/supervisor";
+import { down, fireSchedules, liveShell, lockHeld } from "../src/supervisor";
 import { spentToday } from "../src/wakes";
 import { cleanup, type Dazzle, done, dz, ECHO, fake, GATE, mk, open, promptOf as prompt, runs, says, sleep, stopSupervisors, until, up } from "./helpers";
 
@@ -402,4 +403,23 @@ wait`,
   expect(d.db.query("SELECT body FROM messages WHERE body LIKE ?").get(`pike's run ${r3.id} crashed (its process was killed)%`)).toBeTruthy();
   expect(Bun.spawnSync(["pgrep", "-f", paths(d.dir).run("pike", r3.id, "fifo")]).stdout.toString()).toBe("");
   expect(existsSync(paths(d.dir).run("pike", r3.id, "fifo"))).toBe(false);
+});
+
+test("a live run's shell never cuts a message short, and leaves nothing behind however its harness ends", async () => {
+  const d = await mk();
+  const live = async (name: string, cmd: string, input: string) => {
+    const f = (ext: string) => join(d.root, `${name}'s run.${ext}`);
+    writeFileSync(f("stdin"), input);
+    const child = spawn("/bin/sh", ["-c", liveShell(`${cmd} < ${shq(f("fifo"))}`, shq(f("stdin")), shq(f("fifo")), shq(f("jsonl")), shq(f("exit")), "^done")], { detached: true, stdio: "ignore" });
+    const code = await until(() => existsSync(f("exit")) && readFileSync(f("exit"), "utf8").trim(), `${name}'s exit code`);
+    await until(() => !Bun.spawnSync(["pgrep", "-g", String(child.pid)]).stdout.length, `${name}'s processes to end`);
+    expect(readdirSync(d.root).filter((x) => x.includes(".fifo"))).toEqual([]);
+    return { code, out: readFileSync(f("jsonl"), "utf8") };
+  };
+  // The turn ends while a message bigger than a pipe holds is half delivered, and the harness reads on only later.
+  const long = await live("slow", `sh -c 'read -r l; echo done; sleep 1; wc -lc; exit 3'`, `prompt\n${"x".repeat(200_000)}\n`);
+  expect(long.code).toBe("3");
+  expect(["0 0", "1 200001"]).toContain(long.out.replace("done", "").trim().replace(/\s+/g, " "));
+  // A harness that is missing, or gone before it read its prompt, is a race with everything that feeds it.
+  for (let i = 0; i < 6; i++) expect((await live(`gone${i}`, i % 2 ? "no-such-harness" : "false", "prompt\n")).code).toBe(i % 2 ? "127" : "1");
 });
