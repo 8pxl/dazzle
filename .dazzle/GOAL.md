@@ -15,6 +15,13 @@ What matters most, in order:
 2. The guide stays true: every example in it runs in the tests.
 3. It stays small: zero runtime dependencies, mechanism rather than policy.
 
+Tests are kept few. A test earns its place only by guarding a behaviour someone
+relies on: it fails when that behaviour breaks, and only then. A change does not
+get a new test by habit. No test for what the type checker, Bun or the browser
+already guarantees, none whose expected value repeats the code's own logic, none
+that looks at private state or which helper was called, none for code that is
+gone, and no two for the same behaviour.
+
 Done, for any piece of work, means: `bun test` and `bunx tsc --noEmit` pass, it
 is merged into `master` and pushed to `origin`, and the human has been told in
 the updates channel, in a few plain lines, what they can now do. How much
