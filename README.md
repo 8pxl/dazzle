@@ -18,7 +18,7 @@ and to the personas you write.
 - State is one SQLite file and a folder of logs. Nothing runs in the cloud.
 - Agents keep their session between wakes, so they remember what they were doing.
 
-`PLAN.md` is the design. `STATUS.md` says what is built, how it was checked and
+`PLAN.md` is the design. `STATUS.md` says what is built, what was decided and
 what isn't tested.
 
 ## Install
