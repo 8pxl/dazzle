@@ -16,7 +16,7 @@ const CLAUDE = [
 test("claude-code: session, cost and a readable transcript come out of its output", () => {
   const parsed = CLAUDE.map((l) => ADAPTERS["claude-code"]!.parse(l));
   expect(parsed[0]).toEqual({ sessionId: "5cd6840c-3a23" });
-  expect(parsed.at(-1)).toMatchObject({ sessionId: "5cd6840c-3a23", usd: 0.0039, tokens: 4 + 16839 + 38642 + 135 });
+  expect(parsed.at(-1)).toMatchObject({ sessionId: "5cd6840c-3a23", sessionUsd: 0.0039, tokens: 4 + 16839 + 38642 + 135 });
   expect(parsed.map((p) => p?.text).filter(Boolean)).toEqual(["$ dazzle read --unread", "    Nothing unread.\n    · no new mentions", "done"]);
   // Anything that isn't JSON (a crash message on stderr, say) is kept as it is.
   expect(ADAPTERS["claude-code"]!.parse("Error: No conversation found with session ID x")).toEqual({ text: "Error: No conversation found with session ID x" });

@@ -146,6 +146,13 @@ export class Supervisor {
       if (!e) continue;
       if (e.sessionId) this.db.run("UPDATE runs SET session_id = ? WHERE id = ?", [e.sessionId, r.id]);
       if (e.usd !== undefined || e.tokens !== undefined) this.db.run("UPDATE runs SET usd = coalesce(?, usd), tokens = coalesce(?, tokens) WHERE id = ?", [e.usd ?? null, e.tokens ?? null, r.id]);
+      // A session total, less what this agent's earlier runs in the same session were already charged.
+      // A run that never reported one (a crash, say) is counted in the next run's share.
+      if (e.sessionUsd !== undefined)
+        this.db.run(
+          `UPDATE runs SET usd = max(0, ? - (SELECT coalesce(sum(p.usd), 0) FROM runs p WHERE p.agent = runs.agent AND p.session_id = runs.session_id AND p.id < runs.id)) WHERE id = ?`,
+          [e.sessionUsd, r.id],
+        );
     }
   }
 

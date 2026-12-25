@@ -1,11 +1,13 @@
 // The supervisor, driven end to end with fake agents: small shell scripts run through the
 // `command` harness. No network and no LLM.
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
-import { killGroup } from "../src/agents";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { killGroup, roster } from "../src/agents";
 import { paths } from "../src/dir";
 import { appliedFormula } from "../src/formula";
 import { fireSchedules, lockHeld } from "../src/supervisor";
+import { spentToday } from "../src/wakes";
 import { cleanup, type Dazzle, done, dz, ECHO, fake, mk, promptOf as prompt, runs, says, sleep, stopSupervisors, until, up } from "./helpers";
 
 afterEach(stopSupervisors);
@@ -202,6 +204,44 @@ if grep -q 'start fresh' "$1"; then dazzle sleep --fresh "starting over" >/dev/n
   const six = (await done(d, "pike", 6))[5]!;
   expect(readFileSync(paths(d.dir).run("pike", six.id, "jsonl"), "utf8")).toContain(`resuming [s-${five.r.id}]`);
 }, 60_000);
+
+test("a resumed run is charged its own cost, though Claude Code reports the session's total", async () => {
+  // A fake `claude` that prints the session total so far, as `claude -p --resume` does: 0.30, then
+  // 0.71, then a run that reports nothing, then 1.16. Its fourth run asks for a fresh session.
+  const totals = ["0.30", "0.71", "", "1.16", "0.20"];
+  const d = await mk({ toml: `[dazzle]\nname = "t"\nhuman = "kei"\n[defaults]\nharness = "claude-code"\nworkspace = "shared"\n`, agents: ["pike"] });
+  const bin = join(d.root, "bin");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "claude"),
+    `#!/bin/sh
+n=$(( $(cat "${d.root}/n" 2>/dev/null || echo 0) + 1 )); echo $n > "${d.root}/n"
+echo "$n $*" >> "${d.root}/args"
+s=s1; [ $n -ge 5 ] && s=s2
+echo "{\\"type\\":\\"system\\",\\"subtype\\":\\"init\\",\\"session_id\\":\\"$s\\"}"
+t=$(echo '${totals.join(" ")}' | cut -d' ' -f$n)
+[ -n "$t" ] && echo "{\\"type\\":\\"result\\",\\"session_id\\":\\"$s\\",\\"total_cost_usd\\":$t,\\"usage\\":{\\"input_tokens\\":10,\\"output_tokens\\":5}}"
+[ $n = 4 ] && dazzle sleep --fresh 'starting over' >/dev/null
+exit 0`,
+    { mode: 0o755 },
+  );
+  up(d, { PATH: `${bin}:${process.env.PATH}` });
+  for (let n = 1; n <= 4; n++) {
+    says("zebroid", `@pike job ${n}`, d);
+    await done(d, "pike", n);
+  }
+  const usd = () => runs(d, "pike").map((r) => (r.usd === null ? null : Math.round(r.usd * 100) / 100));
+  expect(usd()).toEqual([0.3, 0.41, null, 0.45]); // the third run's share is counted in the fourth's
+  expect(runs(d, "pike").map((r) => r.tokens)).toEqual([15, 15, null, 15]); // usage is per run already
+  expect(spentToday(d.db)).toBeCloseTo(1.16);
+  expect(roster(d.db).find((a) => a.name === "pike")!.usd).toBeCloseTo(1.16);
+
+  // A fresh session starts counting from nothing.
+  says("zebroid", "@pike job 5", d);
+  await done(d, "pike", 5);
+  expect(usd()).toEqual([0.3, 0.41, null, 0.45, 0.2]);
+  expect(readFileSync(join(d.root, "args"), "utf8").split("\n").map((l) => l.includes("--resume s1"))).toEqual([false, true, true, true, false, false]);
+}, 30_000);
 
 test("nothing wakes while paused or over the spend cap", async () => {
   const d = await fake(`echo '{"usd": 1.7}'\n${ECHO}`, { extra: "usd_per_day = 2" });
