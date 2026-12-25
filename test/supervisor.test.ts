@@ -394,4 +394,5 @@ wait`,
   await until(() => runs(d, "pike").find((r) => r.id === r3.id && r.status === "crashed"), "the killed run to count as a crash");
   expect(wake(again.id)).toMatchObject({ status: "pending", run_id: null });
   expect(Bun.spawnSync(["pgrep", "-f", paths(d.dir).run("pike", r3.id, "fifo")]).stdout.toString()).toBe("");
+  expect(existsSync(paths(d.dir).run("pike", r3.id, "fifo"))).toBe(false);
 }, 60_000);

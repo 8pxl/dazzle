@@ -198,6 +198,7 @@ export class Supervisor {
       this.ingest(r); // what it wrote between the first read and its exit, such as its cost
       const code = existsSync(exitFile) ? Number(readFileSync(exitFile, "utf8")) : null;
       this.offsets.delete(r.id);
+      rmSync(this.p.run(r.agent, r.id, "fifo"), { force: true }); // a killed live run's shell never got to remove it
       // A run that said goodbye with `dazzle sleep` ended well however its process exited.
       if (r.slept_at || code === 0) {
         this.db.run("UPDATE runs SET status = 'ok', ended_at = ?, exit_code = ? WHERE id = ? AND status = 'running'", [now(), code, r.id]);
