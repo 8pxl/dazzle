@@ -54,20 +54,20 @@ const SELECT = `${COLUMNS} FROM ${JOIN}`;
 const row = (r: any): Msg => ({ ...r, mentions: JSON.parse(r.mentions), tags: JSON.parse(r.tags) });
 
 /** A tag as stored: lowercase, spaces as hyphens, a word of letters, digits, - and _. */
-export function cleanTag(s: string): string {
+function cleanTag(s: string): string {
   const t = s.trim().toLowerCase().replace(/\s+/g, "-");
   return /^[\p{L}\p{N}][\p{L}\p{N}_-]{0,39}$/u.test(t) ? t : fail(`"${s}" can't be a tag: use one word of letters, digits, - and _`);
 }
 
-/** Tags written as "bug, web app", one or more separated by commas. */
-export const tagList = (s: string) => [...new Set(s.split(",").filter((t) => t.trim()).map(cleanTag))];
+/** Tags written as "bug, web app", one or more separated by commas. post and tag clean them. */
+export const tagList = (s: string) => s.split(",").filter((t) => t.trim());
 
 export function getMsg(db: Database, id: number): Msg {
   const r = Number.isInteger(id) ? db.query(`${SELECT} WHERE m.id = ?`).get(id) : null;
   return r ? row(r) : fail(`no message with ID ${id}`);
 }
 
-export function cleanChannel(s: string): string {
+function cleanChannel(s: string): string {
   const c = s.replace(/^#/, "").toLowerCase();
   return /^[a-z0-9][a-z0-9_-]{0,40}$/.test(c) ? c : fail(`"${s}" can't be a channel name: use lowercase letters, digits, - and _`);
 }
@@ -320,7 +320,7 @@ export function read(db: Database, who: Who, f: Filter): { msgs: Msg[]; more: nu
  * before it. Every other character is plain text, so no search is a syntax error. Empty when there
  * is no word to look for.
  */
-export function ftsQuery(text: string): string {
+function ftsQuery(text: string): string {
   const out: string[] = [];
   for (const [, phrase, star, word] of text.matchAll(/"([^"]*)"?(\*?)|([^\s"]+)/g)) {
     if (word === "OR") {
@@ -335,7 +335,7 @@ export function ftsQuery(text: string): string {
   return out.join(" ");
 }
 
-export type Hit = Msg & { snippet: string };
+type Hit = Msg & { snippet: string };
 
 /**
  * Full-text search over message bodies, best match first, with the same filter as `read`. Unlike
