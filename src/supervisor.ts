@@ -143,7 +143,7 @@ export class Supervisor {
     if (cap === undefined) return false;
     const db = this.db, spent = spentToday(db), today = new Date().toLocaleDateString("sv");
     if (spent >= cap && getMeta(db, "spend_stop") !== today) {
-      notice(db, "human", `Today's spend cap is reached: $${spent.toFixed(2)} of $${cap}. Nothing wakes until tomorrow, unless you raise usd_per_day and run \`dazzle apply\`.`);
+      notice(db, "human", `Today's spend cap is reached: $${spent.toFixed(2)} of $${cap}. Nothing wakes until tomorrow, unless you raise usd_per_day and run \`dazzle apply\`.`, ["human"]);
       setMeta(db, "spend_stop", today);
     } else if (spent >= 0.8 * cap && spent < cap && getMeta(db, "spend_warn") !== today) {
       const lead = team(db).lead;
@@ -302,7 +302,7 @@ export class Supervisor {
     // An edited GOAL.md changes nothing until the human accepts it. Tell them once per edit.
     const g = goalState(db, this.dir);
     if (g.changed && getMeta(db, "goal_noticed") !== g.file) {
-      notice(db, "human", "GOAL.md has changed. The team keeps working toward the goal you last accepted until you run `dazzle goal accept`.");
+      notice(db, "human", "GOAL.md has changed. The team keeps working toward the goal you last accepted until you run `dazzle goal accept`.", ["human"]);
       setMeta(db, "goal_noticed", g.file);
     }
 

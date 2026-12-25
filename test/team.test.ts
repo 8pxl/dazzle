@@ -38,7 +38,7 @@ test("the goal: an edited GOAL.md changes nothing until the human accepts it", a
     await until(() => notices() && readFileSync(paths(d.dir).log, "utf8").split("supervisor up").length > i + 2, "the supervisor to check the goal");
   }
   expect(notices()).toBe(1);
-  expect((await dz(d, ["inbox"])).out).toContain("GOAL.md has changed");
+  expect((await dz(d, ["inbox"])).out).toContain("· new\n  GOAL.md has changed"); // and counts as new
   says("zebroid", "@pike two", d);
   const second = promptOf(d, (await done(d, "pike", 2))[1]!);
   expect(second).toContain("Ship the landing page.");
