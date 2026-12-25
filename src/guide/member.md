@@ -291,6 +291,12 @@ starts, the context includes `notes/index.md` if it exists. Other files are ther
 to read when you need them. A future run may have none of this run's context, so
 write down what it would need to carry on.
 
+The human can read your notes: the web app shows every file in the folder on
+your page. Notes can be more than a log, too. If you have an idea, notice
+something, or see what you would try or do differently, including things nobody
+asked for, this is a good place to keep it. When one seems worth doing, tell the
+lead.
+
 ### End your run
 
 ```sh
