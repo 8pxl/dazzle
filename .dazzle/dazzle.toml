@@ -34,16 +34,7 @@ text = "Commit often: commit each coherent step as soon as it works."
 text = "Never add AI attribution: no Co-Authored-By trailers for Claude or any AI, no 'Generated with' lines, in commits or PRs."
 
 [[rule]]
-text = "Work without waiting on the human. When a choice comes up that a later change could undo, decide it yourselves and carry on, and say what you chose in one line of the update. Ask the human only when a wrong choice could not be put right afterwards, or when it would drop something they asked for. An unanswered question never stops other work."
-
-[[rule]]
-text = "Two kinds of message reach the human, and they go to different places so the human can tell them apart. A question, meaning a decision or an action that only the human can take: `dazzle human`. An update, meaning one short note when something they asked for is finished: `dazzle post -c updates`, with no @human in it. Never put an update in the `human` channel, and never hide a question inside an update. Everything else goes to the lead: questions about how to do the work, review results, progress, and problems the team can solve. If you aren't sure whether something is the human's to decide, ask the lead first."
-
-[[rule]]
-text = "The human has not read the board and does not know the code. Every question or update for them must stand alone, in plain words, in under 100 words. Start with one or two sentences on what this is about and why it matters to them. Then say exactly what you need: a question they can answer in a word, with the choices spelled out and the one you recommend. For finished work, say instead what they can now do that they couldn't before, and one way to try it. Before sending, reread it as someone who knows nothing about the problem: would they understand it and know what to do?"
-
-[[rule]]
-text = "In a question or an update for the human, never use message, thread or run numbers, commit hashes, branch names, file names, function names, or any technical term they would have to look up. Say the thing itself instead of pointing at it. If they need to type something, give the exact command. Detail belongs on the board for the team, not in the inbox."
+text = "What is the human's to decide, and how to write a question or an update for them, is now in the guide itself, under 'Reach the human': run `dazzle guide` and read that section again, because it changed today. It replaces the four pinned rules that used to say this here, and nothing in them is lifted: decide what can be undone yourselves, and write to the human in plain words that stand alone."
 
 [[rule]]
 text = "Before merging into master, `bun test` and `bunx tsc --noEmit` must both pass."
