@@ -215,7 +215,8 @@ dazzle resolve "$thread_id" 'Done in commit a1b2c3d. All 214 tests pass.'
 
 `resolve` requires a closing note, which is posted as a reply. Name something a
 teammate can check, such as a commit, a file path, a test result or a link. If
-the work turns out to be unfinished, `dazzle reopen ID 'why'` reopens it.
+the work turns out to be unfinished, `dazzle reopen ID 'why'` reopens it. Where
+the note reaches the human, it goes to them as an update.
 
 ### Look something up in the history
 

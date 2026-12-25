@@ -81,6 +81,11 @@ test("thread state: claim, release, resolve, reopen, archive", async () => {
   board.reopen(d.db, as("zebroid"), root.id, "the profile page still uses the old one");
   expect(state().state).toBe("open");
 
+  // A closing note that reaches the human lands with the change, as an update.
+  const ask = board.post(d.db, as("pike"), { kind: "question", body: "Ship on Friday?" });
+  expect(board.resolve(d.db, as("pike"), ask.id, "Shipped.").state).toBe("resolved");
+  expect(board.read(d.db, as("pike"), { thread: ask.id }).msgs.at(-1)).toMatchObject({ body: "Shipped.", for_human: "update" });
+
   // Every change is in the log with who made it.
   const logged = (d.db.query("SELECT body FROM messages WHERE channel = 'log' AND body LIKE '%#' || ? || ' %'").all(root.id) as any[]).map((r) => r.body.split(" #")[0]);
   expect(logged).toEqual(["zebroid claimed", "pike archived", "pike unarchived", "zebroid released", "pike resolved", "zebroid reopened"]);

@@ -106,9 +106,10 @@ export const log = (db: Database, body: string, wake: string[] = []) => notice(d
 /**
  * Post a message or a reply, record its mentions and enqueue the wakes it causes. An agent's message
  * that reaches the human (in `human` or `updates`, or mentioning them) must say which kind it is; a
- * kind with no channel picks one: `human` for a question, `updates` for an update.
+ * kind with no channel picks one: `human` for a question, `updates` for an update. A `note`, the
+ * closing note of a resolve or the reason for a reopen, is an update where it reaches the human.
  */
-export function post(db: Database, who: Who, o: { channel?: string; body: string; replyTo?: number; tags?: string[]; kind?: Kind }): Msg & { unknown: string[] } {
+export function post(db: Database, who: Who, o: { channel?: string; body: string; replyTo?: number; tags?: string[]; kind?: Kind; note?: boolean }): Msg & { unknown: string[] } {
   const body = o.body.trim();
   if (!body) fail("the message is empty");
   return db
@@ -117,9 +118,9 @@ export function post(db: Database, who: Who, o: { channel?: string; body: string
       const channel = parent ? parent.channel : cleanChannel(o.channel ?? (o.kind === "question" ? "human" : o.kind === "update" ? "updates" : "general"));
       const t = team(db);
       const { names, unknown } = resolveMentions(body, t);
-      const kind = who.human ? null : (o.kind ?? null);
-      if (!who.human && !kind && (channel === "human" || channel === "updates" || names.includes("human")))
-        fail(`this reaches the human, so say which kind it is: ${KIND_HELP}`);
+      const reaches = channel === "human" || channel === "updates" || names.includes("human");
+      const kind = who.human ? null : (o.kind ?? (o.note && reaches ? "update" : null));
+      if (!who.human && !kind && reaches) fail(`this reaches the human, so say which kind it is: ${KIND_HELP}`);
       const { lastInsertRowid } = db.run(
         "INSERT INTO messages (thread_id, channel, author, body, reply_to, mentions, run_id, created_at, state, for_human) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [parent?.thread_id ?? 0, channel, who.name, body, parent?.id ?? null, JSON.stringify(names), who.run ?? null, now(), parent ? null : "open", kind],
@@ -151,13 +152,17 @@ const title = (m: Msg) => {
   return `#${m.id} "${line.length > 60 ? line.slice(0, 57) + "..." : line}"`;
 };
 
-/** Run a state change on the thread containing `id`. `change` returns the log line, or fails. */
-function transition(db: Database, id: number, change: (root: Msg) => string): Msg {
+/**
+ * Run a state change on the thread containing `id`. `change` returns the log line, or fails. A `note`
+ * from `who` is posted as a reply in the same transaction, so the change and its note land together.
+ */
+function transition(db: Database, id: number, change: (root: Msg) => string, note?: { who: Who; body: string }): Msg {
   return db
     .transaction(() => {
       const root = getMsg(db, getMsg(db, id).thread_id);
       if (root.state === null) fail(`#${root.id} is a log entry, not a thread`);
       log(db, change(root));
+      if (note) post(db, note.who, { body: note.body, replyTo: root.id, note: true });
       return getMsg(db, root.id);
     })
     .immediate();
@@ -192,24 +197,20 @@ export function release(db: Database, who: Who, id: number): Msg {
 
 export function resolve(db: Database, who: Who, id: number, note: string): Msg {
   if (!note.trim()) fail("resolve needs a closing note: dazzle resolve ID 'what was done, and how to check it'");
-  const root = transition(db, id, (root) => {
+  return transition(db, id, (root) => {
     if (root.state === "resolved") fail(`#${root.id} is already resolved`);
     if (root.state === "archived") fail(`#${root.id} is archived. Unarchive it first: dazzle archive ${root.id} --undo`);
     setState(db, who, root, "resolved", null);
     return `${who.name} resolved ${title(root)}`;
-  });
-  post(db, who, { body: note, replyTo: root.id });
-  return root;
+  }, { who, body: note });
 }
 
 export function reopen(db: Database, who: Who, id: number, why?: string): Msg {
-  const root = transition(db, id, (root) => {
+  return transition(db, id, (root) => {
     if (root.state !== "resolved") fail(`#${root.id} is ${root.state}, not resolved`);
     setState(db, who, root, "open", null);
     return `${who.name} reopened ${title(root)}`;
-  });
-  if (why?.trim()) post(db, who, { body: why, replyTo: root.id });
-  return root;
+  }, why?.trim() ? { who, body: why } : undefined);
 }
 
 export function archive(db: Database, who: Who, id: number, undo = false): Msg {
