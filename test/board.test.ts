@@ -365,7 +365,7 @@ test("tags label a thread: set when posting, added and removed later, logged, an
 test("a board from before tags opens with every message as it was, and can be tagged", async () => {
   const d = await mk({ agents: ["pike"] });
   const m = board.post(d.db, as("pike"), { body: "Written before tags existed." });
-  d.db.exec("DROP TABLE tags; ALTER TABLE messages DROP COLUMN for_human; PRAGMA user_version = 1"); // the board as that version left it
+  d.db.exec("DROP TABLE tags; ALTER TABLE messages DROP COLUMN for_human; ALTER TABLE runs DROP COLUMN context; ALTER TABLE runs DROP COLUMN fresh_reason; PRAGMA user_version = 1"); // the board as that version left it
   const before = d.db.query("SELECT * FROM messages ORDER BY id").all();
   d.db.close();
   // Commands that start at once all upgrade the board: one does, and the rest find it done.

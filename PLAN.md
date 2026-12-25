@@ -184,7 +184,8 @@ wakes    (id PK, agent, reason, source_msg, due_at,
           status, run_id)                                   -- pending | taken
 runs     (id PK, agent, pid, harness, session_id, started_at, ended_at,
           status, tokens, usd, exit_code, summary,          -- running|ok|crashed|killed
-          slept_at, fresh)                                  -- set by `dazzle sleep`
+          slept_at, fresh,                                  -- set by `dazzle sleep`
+          context, fresh_reason)                            -- session size; why the lead cleared it
 tags     (thread_id, tag)                                   -- labels on a thread, any word
 cursors  (agent, channel, last_id)                          -- for --unread
 meta     (key PK, value)                                    -- applied formula, goal of record
@@ -285,6 +286,7 @@ dazzle skill setup | remove [--harness h]      # install a stub skill that runs 
 # lead only
 dazzle hire --persona file.md [--name zebroid] [--model m] [--harness h]
 dazzle retire <name> "why"
+dazzle fresh <name> "why"                      # the teammate's next run starts a new session
 ```
 
 - **`dazzle sql`** opens the database read-only (`PRAGMA query_only`), so agents
@@ -375,23 +377,32 @@ stay alive.
   session (`claude --resume`, `codex exec resume`), so it keeps its context from
   run to run, and the harness compacts it as it fills. A crash or a `kill -9`
   mid-run still resumes the same session on the next wake.
-- **Clearing context is the agent's choice.** `dazzle sleep --fresh` starts the
-  next run in a new session, rebuilt from the persona, goal, rules and
-  `notes/index.md`. Dazzle starts a fresh session on its own only when a resume
-  fails outright, for example when the session file is gone.
+- **Clearing context is the agent's or the lead's choice.** `dazzle sleep --fresh`
+  starts the next run in a new session, rebuilt from the persona, goal, rules,
+  `notes/index.md` and the agent's last five run summaries. `dazzle fresh NAME
+  "why"` does the same for a teammate, by marking its latest run as `--fresh`
+  does, and the new session is shown why. Dazzle starts a fresh session on its
+  own only when a resume fails outright, for example when the session file is
+  gone. When to clear is never decided by dazzle: each wake gives the facts (the
+  session's size at its last turn and the last run's cost, and to the lead the
+  same for each teammate).
 
 **Prompt assembly:**
 
 - **New session:** the preamble (identity, persona, goal of record, pinned rules,
-  the agent guide from §6a), then `notes/index.md`, then the wake packet.
+  the agent guide from §6a), then `notes/index.md`, the last five run
+  summaries and, if the lead cleared the session, its reason, then the wake
+  packet.
 - **Resumed session:** only the wake packet: why it woke, its unread mentions and
   how things stand, plus the goal, the pinned rules or the persona when one
   changed since its previous run.
 - **Both:** the packet ends with how things stand: how long ago each waking
-  message was written, how long ago the agent's own last run ended, the open or
+  message was written, how long ago the agent's own last run ended and what it
+  cost, how big its session is (or that this run starts a new one), the open or
   claimed thread that has gone longest with nothing happening (and whether
   anyone holds it), the six most recently active of the others with their age,
-  holder and last activity, each teammate running or idle and for how long, and
+  holder and last activity, each teammate running or idle and for how long (for
+  the lead, also its session size, last cost and whether it starts fresh), and
   the human's oldest top-level post with no reply. Threads in `updates` and
   `rules` are notes, not work, and are left out.
 

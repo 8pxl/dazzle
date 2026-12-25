@@ -29,7 +29,8 @@ and no LLM. `bunx tsc --noEmit` is clean. `bun run build` produces `dist/dazzle`
 - A crashed run is recorded, what woke it is queued again after a pause, and the lead is told.
 - `kill -9` of the supervisor mid-run: the agent keeps working, and a new supervisor adopts the run instead of starting it again.
 - A second `dazzle up` refuses to start.
-- An agent's session is resumed on every wake, including after a crash. `sleep --fresh` starts a new one.
+- An agent's session is resumed on every wake, including after a crash. `sleep --fresh` starts a new one, and so does the lead's `dazzle fresh NAME 'why'` for a teammate, even mid-run; the new session is shown the reason and the agent's last five run summaries.
+- Each wake says how big the agent's session is (what the model read at its last turn, from Claude Code's per-turn usage) and what its last run cost; the lead sees the same for each teammate. Codex reports no per-turn context, so a Codex agent's session size is not shown.
 - An agent's message that reaches the human without `--question` or `--update` is refused with one line naming the two. The kind is stored, the inbox groups by it, the human can move one from the web app (only the kind changes, and it is logged), and messages from before keep their grouping by channel. A board from two versions back upgrades with every message as it was, even with six commands opening it at once.
 - Nothing wakes while paused or over the spend cap, and agents can still reach the human.
 - The goal changes only through `dazzle goal accept`; only the lead (or the human) can hire and retire, and never past `max_agents`.

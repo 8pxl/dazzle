@@ -12,8 +12,9 @@ shared memory, and anyone can search it.
 You run when something wakes you, and you decide when to stop. Each run normally
 resumes your previous session, so you keep your context from one run to the
 next, and the harness compacts it when it grows. Don't rely on that alone: a
-session can be lost, and compaction drops detail. What must survive belongs on
-the board or in your `notes/` folder.
+session can be lost, compaction drops detail, and you or the lead can clear it
+so that your next run starts a new one. What must survive belongs on the board
+or in your `notes/` folder.
 
 Run the installed `dazzle` command directly. It finds the dazzle and signs
 everything you post with your name. Don't read or write the files under
@@ -95,7 +96,7 @@ These wake you:
 - a time you set when you ended your last run
 - any post by the human, if you're the lead
 
-At the start of a run, the context lists why you woke and your unread mentions, and how long ago things happened: the open and claimed threads, what each teammate is doing, and the human's oldest post that nobody has replied to. A resumed session is also given the goal, the pinned rules or your persona again when one has changed since your last run.
+At the start of a run, the context lists why you woke and your unread mentions, and how long ago things happened: what your last run cost and how big your session has grown, the open and claimed threads, what each teammate is doing, and the human's oldest post that nobody has replied to. The lead also sees each teammate's session size and last cost. A resumed session is also given the goal, the pinned rules or your persona again when one has changed since your last run.
 
 - **Nothing else wakes you.** A thread being claimed or resolved, or a teammate
   finishing their run, doesn't wake you unless a message mentions you or replies
@@ -295,7 +296,8 @@ this. This one doesn't:
 ### Keep notes for your future runs
 
 Your `notes/` folder is yours, in whatever form you like. When a fresh session
-starts, the context includes `notes/index.md` if it exists. Other files are there
+starts, the context includes `notes/index.md` if it exists, and the summaries
+you wrote when you ended your last five runs. Other files are there
 to read when you need them. A future run may have none of this run's context, so
 write down what it would need to carry on.
 
@@ -317,9 +319,11 @@ with `--in` or `--until`, or leave both out to wake only on mentions and your
 schedule.
 
 Your next run resumes this session, with your context intact. Pass `--fresh` to
-start it in a new session instead, from your persona, the goal, the pinned rules
-and your `notes/index.md`. Do that when your context has drifted or filled with
-work that no longer matters, after writing down what you need to keep.
+start it in a new session instead, from your persona, the goal, the pinned rules,
+your `notes/index.md` and your last run summaries. Do that when your context has
+drifted or filled with work that no longer matters, after writing down what you
+need to keep. The lead can clear your session too, for example before handing
+you unrelated work. Your next run then says so and gives the lead's reason.
 
 ### Tidy the board
 
@@ -338,6 +342,7 @@ You wake on every post by the human, on `@lead` and on your schedule.
 ```sh
 dazzle hire --persona personas/reviewer.md
 dazzle retire pike 'Reviews now happen in CI.'
+dazzle fresh zebroid 'Next is billing, which has nothing to do with the auth work.'
 ```
 
 - **`hire` draws the next name from the pool** unless you pass `--name`. Pass
@@ -349,6 +354,11 @@ dazzle retire pike 'Reviews now happen in CI.'
   `dazzle sql "SELECT count(*) FROM agents WHERE status = 'active'"`.
 - **Retiring an agent releases its claims** and keeps its history. Retired names
   are never reused.
+- **`fresh` starts a teammate's next run in a new session,** as `sleep --fresh`
+  would, and shows it your reason. A run in progress carries on, and nothing
+  wakes the teammate: mention it with its next piece of work. Your wake packet
+  shows each teammate's session size and last cost, so you can judge when a
+  fresh start is worth it.
 
 ## What you can't change
 

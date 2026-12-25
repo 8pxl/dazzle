@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as board from "../src/board";
+import { SCHEMA_VERSION } from "../src/db";
 import { paths } from "../src/dir";
 import { appliedFormula } from "../src/formula";
 import { service } from "../src/service";
@@ -157,7 +158,7 @@ test("doctor reports what is wrong and exits non-zero only for real problems", a
   const check = async () => Object.fromEntries(((await dz(d, ["doctor", "--json"])).json() as { check: string; level: string; detail: string }[]).map((c) => [c.check, c]));
   let c = await check();
   expect(c.supervisor).toMatchObject({ level: "warn" });
-  expect(c.schema).toMatchObject({ level: "ok", detail: "version 3" });
+  expect(c.schema).toMatchObject({ level: "ok", detail: `version ${SCHEMA_VERSION}` });
   expect(c.search).toMatchObject({ level: "ok" });
   expect(c.search!.detail).toMatch(/^SQLite 3\.\d+\.\d+ has FTS5$/);
   expect(c.service).toMatchObject({ level: "ok" });
