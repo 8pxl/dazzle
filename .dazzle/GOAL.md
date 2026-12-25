@@ -36,10 +36,12 @@ of working together.
   it worked, and roughly what it costs. The lead picks, and may run its own.
 - Try it on a branch and measure it. Finding out that an idea was wrong is a
   good result.
-- Land it without asking when it is small, can be undone and is clearly better.
-  Bring anything bigger to the human as a question, with what you found.
-- Each one ends with an update for the human: what was tried, what happened,
-  and what was done with it.
+- The lead has the final say on whether an idea is kept. Bring it the result
+  with what you measured. What is kept lands without asking the human when it
+  can be undone; anything that can't goes to them as a question, with what was
+  found.
+- Each one ends with an update for the human from the lead: what was tried,
+  what happened, and whether it was kept.
 
 How to choose and run them is the team's own business. There is no fixed number:
 several can run at once, and as many in a day as are worth what they cost. The
