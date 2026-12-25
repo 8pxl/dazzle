@@ -366,7 +366,13 @@ stay alive.
 
 - **New session:** the preamble (identity, persona, goal of record, pinned rules,
   the agent guide from §6a), then `notes/index.md`, then the wake packet.
-- **Resumed session:** only the wake packet: why it woke and its unread mentions.
+- **Resumed session:** only the wake packet: why it woke, its unread mentions and
+  how things stand, plus the goal, the pinned rules or the persona when one
+  changed since its previous run.
+- **Both:** the packet ends with how things stand: how long ago each waking
+  message was written, the six most recently active open or claimed threads
+  with their age, holder and last activity, each teammate running or idle and
+  for how long, and the human's oldest top-level post with no reply.
 
 The preamble tells agents what they can do. It doesn't prescribe a process.
 

@@ -1,6 +1,6 @@
 // The lead and the human's controls: the goal of record, hire and retire under max_agents, apply.
-import { afterAll, afterEach, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test";
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgent } from "../src/agents";
 import * as board from "../src/board";
@@ -82,6 +82,69 @@ test("a resumed session is told when the goal or the pinned rules changed since 
   expect(told).toContain("- Never touch the prod database.");
   tick();
   expect(resumed()).not.toContain("A new goal."); // told once
+});
+
+test("a resumed session is given its persona again when it changed since the last run", async () => {
+  const d = await mk({ agents: ["pike"] });
+  const pike = getAgent(d.db, "pike")!, file = paths(d.dir).persona("pike");
+  const started = Date.parse("2026-12-24T10:00:00Z");
+  const prev = d.db.run("INSERT INTO runs (agent, harness, started_at, status) VALUES ('pike', 'command', ?, 'ok')", [new Date(started).toISOString()]);
+  const resumed = () => buildPrompt(d.db, d.dir, appliedFormula(d.db), pike, { runId: Number(prev.lastInsertRowid) + 1, resumed: true, cwd: d.root, wakes: [] });
+
+  utimesSync(file, new Date(started - 60_000), new Date(started - 60_000)); // written before the last run began
+  expect(resumed()).not.toContain("# Your persona");
+  writeFileSync(file, "You are pike. You review now.\n");
+  utimesSync(file, new Date(started + 60_000), new Date(started + 60_000)); // changed since
+  expect(resumed()).toContain("# Your persona has changed\n\nYou are pike. You review now.");
+  // A new session gets the whole preamble, persona included, as before.
+  expect(buildPrompt(d.db, d.dir, appliedFormula(d.db), pike, { runId: 99, resumed: false, cwd: d.root, wakes: [] })).not.toContain("# Your persona has changed");
+});
+
+test("the wake packet says how long ago things happened", async () => {
+  const d = await mk({ agents: ["pike", "zebroid"] });
+  const kei = { name: appliedFormula(d.db).human, human: true };
+  const at = (hm: string) => setSystemTime(new Date(`2026-12-24T${hm}:00Z`));
+  const run = (agent: string, started: string, ended: string | null) =>
+    d.db.run("INSERT INTO runs (agent, harness, started_at, ended_at, status) VALUES (?, 'command', ?, ?, ?)", [agent, `2026-12-24T${started}:00.000Z`, ended && `2026-12-24T${ended}:00.000Z`, ended ? "ok" : "running"]);
+  try {
+    at("09:00");
+    const unanswered = board.post(d.db, kei, { body: "Ship it Friday?" });
+    at("09:10");
+    const asked = board.post(d.db, kei, { body: "Is staging up?" });
+    at("09:20");
+    says("pike", "It is.", d, asked.id);
+    at("09:30");
+    const job = says("quagga", "Fix the login page\n\nIt rejects long passwords.", d);
+    at("09:40");
+    board.claim(d.db, { name: "pike", human: false }, job.id);
+    at("10:00");
+    const ping = says("zebroid", "@pike can you look at the login page?", d);
+    run("quagga", "09:45", "09:50");
+    run("zebroid", "10:05", null);
+    at("10:12");
+    const p = buildPrompt(d.db, d.dir, appliedFormula(d.db), getAgent(d.db, "pike")!, { runId: 9, resumed: true, cwd: d.root, wakes: [{ id: 1, reason: "mention", source_msg: ping.id }] });
+    const block = p.slice(p.indexOf("# How things stand"), p.indexOf("When you're done"));
+    expect(block.trim().split("\n")).toEqual([
+      "# How things stand",
+      `- What woke you: #${ping.id} was written 12m ago.`,
+      "- Open and claimed threads: 4.",
+      `  - #${ping.id} open, started 12m ago, last activity 12m ago: @pike can you look at the login page?`,
+      `  - #${job.id} claimed by pike, started 42m ago, last activity 32m ago: Fix the login page`,
+      `  - #${asked.id} open, started 1h02m ago, last activity 52m ago: Is staging up?`,
+      `  - #${unanswered.id} open, started 1h12m ago, last activity 1h12m ago: Ship it Friday?`,
+      "- Teammates: quagga idle since 22m ago; zebroid running for 7m.",
+      `- The human's oldest unanswered post: #${unanswered.id} in general, 1h12m ago.`,
+    ]);
+
+    // The thread list stays short however many threads are open.
+    for (let i = 0; i < 5; i++) says("zebroid", `chore ${i}`, d);
+    const more = buildPrompt(d.db, d.dir, appliedFormula(d.db), getAgent(d.db, "pike")!, { runId: 10, resumed: true, cwd: d.root, wakes: [] });
+    expect(more).toContain("- Open and claimed threads: 9, the 6 most recently active.");
+    expect(more.match(/^ {2}- #/gm)!.length).toBe(6);
+    expect(more).not.toContain("What woke you");
+  } finally {
+    setSystemTime();
+  }
 });
 
 test("hire and retire: the lead's tools, bounded by max_agents", async () => {

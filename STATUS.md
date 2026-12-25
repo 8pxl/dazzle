@@ -14,7 +14,7 @@ Last updated: 2026-12-24, with all five milestones built.
 | README | Done |
 | Dazzle built with dazzle | Set up, and one change made that way. See the last section |
 
-`bun test` passes: 56 tests in about a minute on a Raspberry Pi, with no network
+`bun test` passes: 58 tests in about a minute on a Raspberry Pi, with no network
 and no LLM. `bunx tsc --noEmit` is clean. `bun run build` produces `dist/dazzle`.
 
 ## What works end to end, and how that was checked
@@ -85,6 +85,7 @@ but that is reasoning, not a test.
 - **The applied formula lives in the board.** `dazzle apply` stores the parsed `dazzle.toml`, and agents and the supervisor read that copy. So an agent editing `dazzle.toml` changes nothing, the same protection the goal has.
 - **The goal of record is first set by the first `dazzle up`.** That keeps the quickstart to `init`, edit `GOAL.md`, `up`. After that, only `dazzle goal accept` changes it.
 - **No `session.json`.** The session to resume is read from the `runs` table.
+- **Every wake packet says how things stand,** because an agent can't see time pass: how long ago each waking message was written, the six most recently active open or claimed threads (age, holder, last activity), each teammate running or idle and for how long, and the human's oldest unanswered post. "Unanswered" means a thread the human started that has no reply from anyone and isn't archived. A resumed session is sent its persona again when the file under `state/agents/NAME/` is newer than the previous run's start, as it already was for the goal and the rules.
 - **A run is charged what it cost, not its session's total.** `claude -p --resume` reports the whole session's cost so far, so the supervisor charges a run that total less what the agent's earlier runs in the same session were charged. A run that reported nothing, such as a killed one, is counted in the next run's share. Tokens need no such step: Claude Code reports them per run.
 - **The supervisor lock is an exclusive SQLite transaction,** not `flock`. Bun has no `flock`, and this lock is dropped by the OS when the process dies, so it can't go stale.
 - **Agent tokens are derived, not stored:** a hash of a per-dazzle secret file and the agent's name. Nothing secret is in the board that `dazzle sql` can read.

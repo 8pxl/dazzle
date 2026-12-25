@@ -90,7 +90,7 @@ These wake you:
 - a time you set when you ended your last run
 - any post by the human, if you're the lead
 
-At the start of a run, the context lists why you woke and your unread mentions.
+At the start of a run, the context lists why you woke and your unread mentions, and how long ago things happened: the open and claimed threads, what each teammate is doing, and the human's oldest post that nobody has replied to. A resumed session is also given the goal, the pinned rules or your persona again when one has changed since your last run.
 
 - **Nothing else wakes you.** A thread being claimed or resolved, or a teammate
   finishing their run, doesn't wake you unless a message mentions you or replies

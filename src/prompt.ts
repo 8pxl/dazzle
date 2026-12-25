@@ -1,7 +1,7 @@
 // What an agent is told when a run starts. A new session gets the preamble (who it is, the goal,
 // the pinned rules, the guide, its notes) and the wake packet. A resumed session gets only the packet.
 import type { Database } from "bun:sqlite";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Agent } from "./agents";
 import { fmtMsg, getMsg, team } from "./board";
@@ -9,7 +9,7 @@ import { getMeta } from "./db";
 import { paths } from "./dir";
 import type { Formula } from "./formula";
 import guide from "./guide/member.md" with { type: "text" };
-import { fmtTime, now } from "./time";
+import { fmtDuration, fmtTime, now } from "./time";
 
 export type Wake = { id: number; reason: string; source_msg: number | null };
 
@@ -45,6 +45,48 @@ function why(db: Database, f: Formula, w: Wake): string {
   return `a system notice in ${m.channel} (#${m.id})`;
 }
 
+const THREADS = 6; // the open and claimed threads listed, most recently active first
+
+/** How long ago things happened, since an agent can't see time pass. Facts only. */
+function situation(db: Database, f: Formula, a: Agent, ids: number[]): string {
+  const t = Date.now(), ago = (iso: string) => `${fmtDuration(Math.max(0, t - Date.parse(iso)))} ago`;
+  const clip = (s: string) => {
+    const line = s.trim().split("\n")[0]!;
+    return line.length > 60 ? `${line.slice(0, 57)}…` : line;
+  };
+  const lines = ["# How things stand"];
+  if (ids.length) lines.push(`- What woke you: ${ids.map((id) => `#${id} was written ${ago(getMsg(db, id).created_at)}`).join(", ")}.`);
+
+  type T = { id: number; body: string; state: string; claimed_by: string | null; created_at: string; last: string };
+  const threads = db
+    .query(
+      `SELECT r.id, r.body, r.state, r.claimed_by, r.created_at,
+         max(coalesce(r.state_at, ''), (SELECT max(m.created_at) FROM messages m WHERE m.thread_id = r.id)) AS last
+       FROM messages r WHERE r.id = r.thread_id AND r.state IN ('open', 'claimed') ORDER BY last DESC`,
+    )
+    .all() as T[];
+  lines.push(threads.length ? `- Open and claimed threads: ${threads.length}${threads.length > THREADS ? `, the ${THREADS} most recently active` : ""}.` : "- No open or claimed threads.");
+  for (const r of threads.slice(0, THREADS))
+    lines.push(`  - #${r.id} ${r.state === "claimed" ? `claimed by ${r.claimed_by}` : "open"}, started ${ago(r.created_at)}, last activity ${ago(r.last)}: ${clip(r.body)}`);
+
+  const mates = [...team(db).active].filter((n) => n !== a.name).map((n) => {
+    const r = db.query("SELECT status, started_at, ended_at FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 1").get(n) as { status: string; started_at: string; ended_at: string | null } | null;
+    if (!r) return `${n} hasn't run yet`;
+    return r.status === "running" ? `${n} running for ${fmtDuration(Math.max(0, t - Date.parse(r.started_at)))}` : `${n} idle since ${ago(r.ended_at ?? r.started_at)}`;
+  });
+  if (mates.length) lines.push(`- Teammates: ${mates.join("; ")}.`);
+
+  // Unanswered: a thread the human started that has no reply from anyone and isn't archived.
+  const open = db
+    .query(
+      `SELECT r.id, r.channel, r.created_at FROM messages r WHERE r.id = r.thread_id AND r.author = ? AND r.kind = 'post' AND coalesce(r.state, '') != 'archived'
+         AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = r.id AND m.id != r.id) ORDER BY r.id LIMIT 1`,
+    )
+    .get(f.human) as { id: number; channel: string; created_at: string } | null;
+  lines.push(open ? `- The human's oldest unanswered post: #${open.id} in ${open.channel}, ${ago(open.created_at)}.` : "- Nothing the human started is waiting for a first reply.");
+  return lines.join("\n");
+}
+
 /** Why the agent woke, and the messages that woke it. */
 function packet(db: Database, f: Formula, a: Agent, runId: number, wakes: Wake[], prev: { status: string; id: number } | null): string {
   const t = team(db);
@@ -56,6 +98,7 @@ function packet(db: Database, f: Formula, a: Agent, runId: number, wakes: Wake[]
     prev?.status === "crashed" ? `Your previous run (${prev.id}) crashed or was killed before it ended. Check what it left unfinished.` : "",
     `Why you woke:\n${[...new Set(wakes.map((w) => `- ${why(db, f, w)}`))].join("\n") || "- no recorded reason"}`,
     ids.length ? `Messages waiting for you:\n\n${ids.map((id) => fmtMsg(getMsg(db, id))).join("\n")}` : "",
+    situation(db, f, a, ids),
     "When you're done for now, end your run with `dazzle sleep 'summary'`.",
   ];
   return lines.filter(Boolean).join("\n\n");
@@ -69,6 +112,8 @@ export function buildPrompt(db: Database, dir: string, f: Formula, a: Agent, o: 
     // A resumed session already has the preamble. Tell it only what changed since it last ran.
     if ((getMeta(db, "goal_at") ?? "") > prev.started_at) parts.push(`# The goal has changed\n\n${goal(db)}`);
     if ((getMeta(db, "formula_at") ?? "") > prev.started_at) parts.push(`# The pinned rules, as they stand now\n\n${rules(f)}`);
+    const persona = paths(dir).persona(a.name);
+    if (existsSync(persona) && statSync(persona).mtime.toISOString() > prev.started_at) parts.push(`# Your persona has changed\n\n${readFileSync(persona, "utf8").trim()}`);
   }
   parts.push(packet(db, f, a, o.runId, o.wakes, prev));
   return parts.join("\n\n") + "\n";
