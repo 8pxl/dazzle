@@ -17,6 +17,8 @@ import { spentToday } from "./wakes";
 const ui = page as unknown as string; // Bun's types call every .html import a bundle; imported as text it is a string
 export const LOCAL = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 const FONTS: Record<string, string> = { "/fonts/aspekta.woff2": aspekta, "/fonts/geist-mono.woff2": geistMono };
+/** Which page this server sends. An open tab whose page differs reloads itself. */
+export const BUILD = Bun.hash(ui).toString(36);
 
 const one = (db: Database, sql: string) => Object.values(db.query(sql).get() as Record<string, unknown>).join(".");
 
@@ -30,6 +32,7 @@ function revision(db: Database, dir: string): string {
     getMeta(db, "formula_at"),
     existsSync(paths(dir).paused) ? "p" : "",
     supervisorPid(dir) ?? "",
+    BUILD,
   ].join("|");
 }
 
@@ -38,6 +41,7 @@ function state(db: Database, dir: string, rev = revision(db, dir)) {
   const human: board.Who = { name: f.human, human: true };
   return {
     rev,
+    build: BUILD,
     dazzle: f.name,
     human: f.human,
     supervisor: supervisorPid(dir),

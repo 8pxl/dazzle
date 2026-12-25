@@ -210,6 +210,7 @@ code{line-height:1}
 <script>
 "use strict";
 let S = /*STATE*/null;
+const BUILD = S.build; // the page this tab runs; a server sending another one has been rebuilt
 const threads = new Map(); // thread id -> its messages, once fetched
 const scrolls = new Map(); // hash -> scroll position, to return to
 let frame = null, offline = false, freshInbox = new Set();
@@ -500,6 +501,8 @@ async function poll() {
   } catch {
     offline = true;
   }
+  // Never run old page code against a new server, and never throw away what someone is typing.
+  if (S.build !== BUILD && ![...document.querySelectorAll("input, textarea")].some((f) => f.value !== f.defaultValue)) return location.reload();
   draw();
 }
 async function send(path, payload, errId) {

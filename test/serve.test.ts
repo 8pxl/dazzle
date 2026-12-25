@@ -66,6 +66,19 @@ test("state lists threads in every state, and answers 204 until something change
   expect(thread.map((m) => m.body)).toEqual(["done one", "finished"]);
 });
 
+test("state names the page the server sends, so a tab left open from an older build can tell", async () => {
+  const { url, state } = await open();
+  const s = await state();
+  // Derived from the page itself: the same page gives the same build, a changed page a new one.
+  expect(s.build).toBe(Bun.hash(readFileSync(join(import.meta.dir, "..", "src", "ui.html"), "utf8")).toString(36));
+  expect((await state()).build).toBe(s.build);
+  expect(await (await fetch(url)).text()).toContain(`"build":"${s.build}"`);
+  // A tab that last polled a server on another build gets the full state, not a 204, even if the board is unchanged.
+  const res = await fetch(`${url}/api/state?rev=${encodeURIComponent(s.rev.replace(s.build, "older"))}`);
+  expect(res.status).toBe(200);
+  expect(((await res.json()) as any).build).toBe(s.build);
+});
+
 test("writes act as the human: post, reply, resolve with a note, archive, mark seen", async () => {
   const { d, send, state } = await open();
   const human = (await state()).human;
