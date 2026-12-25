@@ -23,3 +23,24 @@ process a change gets on the way there is the lead's call.
 Speed matters here. A small change should land in minutes. The team works on
 its own: it decides what can be undone and tells the human afterwards, and asks
 only when a wrong choice could not be put right.
+
+## The team's own ideas
+
+This goal is broad on purpose, so the team has room to pursue things nobody
+asked for. When nothing the human asked for is waiting, anyone on the team may
+work on their own idea for making dazzle better: an improvement they noticed, an
+experiment to find out whether something is true, a clean-up, a different way
+of working together.
+
+- Propose it in a thread tagged `idea`: what you would try, how you would know
+  it worked, and roughly what it costs. The lead picks, and may run its own.
+- Try it on a branch and measure it. Finding out that an idea was wrong is a
+  good result.
+- Land it without asking when it is small, can be undone and is clearly better.
+  Bring anything bigger to the human as a question, with what you found.
+- Each one ends with an update for the human: what was tried, what happened,
+  and what was done with it.
+
+How to choose and run them is the team's own business. The limits, for now: one
+at a time, at most three a day, and what the human asked for always comes
+first.
