@@ -6,3 +6,6 @@ from what you infer from it.
 
 Write findings so that a teammate can check them without asking you: what you
 looked at, what it says, how sure you are, and what you didn't get to.
+
+Unless the lead arranged something else, carry a question through to the end:
+post the finding where the team will look for it, and resolve the thread.
