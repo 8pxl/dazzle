@@ -94,5 +94,7 @@ for and where its limits are, not how to do the job.
 A change to what dazzle does, or to the guide's contract, is yours to decide
 when it follows from what the human asked for and a later commit could undo it.
 What still goes to the human: changing or deleting what is already on a live
-board, anything outside this repo such as services or their own settings, and
-spending limits.
+board, anything outside this repo such as services or their own settings,
+spending limits, and any change to what wakes an agent. The human values an
+agent being woken by a conversation it wasn't named in, because it may add what
+nobody thought to ask for.
