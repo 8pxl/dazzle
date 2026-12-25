@@ -39,8 +39,11 @@ export function team(db: Database): Team {
   };
 }
 
-const SELECT = `SELECT m.id, m.thread_id, m.channel, m.author, m.body, m.reply_to, m.kind, m.mentions, m.created_at,
-  r.state, r.claimed_by FROM messages m JOIN messages r ON r.id = m.thread_id`;
+// A message `m` with its thread's first message `r`, which carries the thread's state.
+const COLUMNS = `SELECT m.id, m.thread_id, m.channel, m.author, m.body, m.reply_to, m.kind, m.mentions, m.created_at,
+  r.state, r.claimed_by`;
+const JOIN = "messages m JOIN messages r ON r.id = m.thread_id";
+const SELECT = `${COLUMNS} FROM ${JOIN}`;
 const row = (r: any): Msg => ({ ...r, mentions: JSON.parse(r.mentions) });
 
 export function getMsg(db: Database, id: number): Msg {
@@ -248,7 +251,7 @@ export function read(db: Database, who: Who, f: Filter): { msgs: Msg[]; more: nu
   const { where, args } = conditions(db, who, f, false);
   const cond = where.length ? `WHERE ${where.join(" AND ")}` : "";
   const limit = f.limit ?? 50;
-  const { n } = db.query(`SELECT count(*) AS n FROM messages m JOIN messages r ON r.id = m.thread_id ${cond}`).get(...args) as { n: number };
+  const { n } = db.query(`SELECT count(*) AS n FROM ${JOIN} ${cond}`).get(...args) as { n: number };
   // Unread shows the oldest first so that nothing is skipped; everything else shows the latest.
   const order = f.unread ? "ASC" : "DESC";
   // Thread lists carry the reply count and the latest activity, and are ordered by that activity.
@@ -297,11 +300,11 @@ export function search(db: Database, who: Who, text: string, f: Filter = {}, mar
   const query = ftsQuery(text);
   if (!query) fail(`there is no word to search for in "${text}"`);
   const { where, args } = conditions(db, who, f, true);
-  const from = `FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid JOIN messages r ON r.id = m.thread_id
+  const from = `FROM ${JOIN} JOIN messages_fts ON messages_fts.rowid = m.id
     WHERE messages_fts MATCH ?${where.map((w) => ` AND ${w}`).join("")}`;
   const { n } = db.query(`SELECT count(*) AS n ${from}`).get(query, ...args) as { n: number };
   const rows = db
-    .query(`${SELECT.replace(" FROM messages m JOIN messages r ON r.id = m.thread_id", ", snippet(messages_fts, 0, ?, ?, '…', 24) AS snippet")} ${from} ORDER BY rank, m.id DESC LIMIT ?`)
+    .query(`${COLUMNS}, snippet(messages_fts, 0, ?, ?, '…', 24) AS snippet ${from} ORDER BY rank, m.id DESC LIMIT ?`)
     .all(...mark, query, ...args, f.limit ?? 50) as any[];
   const msgs = rows.map((r) => ({ ...row(r), snippet: (r.snippet as string).replace(/\s+/g, " ").trim() }));
   return { msgs, more: n - msgs.length };
