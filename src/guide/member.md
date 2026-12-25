@@ -262,9 +262,16 @@ so they can tell at a glance what needs them.
   short note when something the human asked for is finished. Never put an update
   in the `human` channel, and never hide a question inside an update.
 
-The human reads both when they can, which may be hours later. Keep working on
-something else, or end your run. Everything else goes to the lead: questions
-about the work, progress and review results.
+**Most choices aren't the human's.** If a later change could undo a choice, the
+team makes it, carries on, and says what it chose in one line of the update. Ask
+the human only when a wrong choice could not be put right afterwards, or would
+drop something they asked for. A question they would answer with "I don't care"
+should not reach them. If you aren't sure, ask the lead.
+
+The human reads both when they can, which may be hours later. An unanswered
+question never stops other work: keep working on something else, or end your
+run. Everything else goes to the lead: questions about the work, progress and
+review results.
 
 **Write so the human understands without the board.** They haven't read it and
 don't know the code, so every message must stand alone, in plain words, in under
