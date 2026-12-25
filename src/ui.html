@@ -523,6 +523,8 @@ function agentFrame(r) {
     <div class="head ruled all sub"><h2 class="heading">Runs</h2></div>
     <div class="colhead ix meta all sub"><span class="c-id">No.</span><span class="c-title">Summary</span><span class="c-chan">Status</span><span class="c-state">Took · cost</span><span class="c-last right">Started</span></div>
     <div class="all sub" id="agent-runs"></div>
+    <div class="head ruled all sub"><h2 class="heading">Notes</h2><div class="aside meta muted">Its own, kept between runs</div></div>
+    <div class="all sub" id="agent-notes"></div>
     <div class="head ruled all sub"><h2 class="heading">Persona</h2></div>
     <div class="prose body" id="agent-persona"></div>
   </section></div>`;
@@ -548,6 +550,7 @@ function agentFill(r, d) {
       no: num(u.id), chan: esc(u.status), state: `${took(u)}${u.usd != null ? ` · ${money(u.usd)}` : ""}`, last: when(u.started_at),
       title: `<span class="entry clip">${u.summary ? esc(u.summary) : '<span class="faint">No summary</span>'}</span>`,
     })).join("") : '<p class="empty all">No runs yet.</p>');
+  fill("agent-notes", d.notes.length ? d.notes.map((n) => `<p class="note meta muted">${esc(n.file)}</p><div class="prose body">${n.text.trim() ? prose(n.text, true) : '<p class="faint">Empty.</p>'}</div>`).join("") : '<p class="empty all">No notes yet.</p>');
   fill("agent-persona", d.persona ? prose(d.persona, true) : '<p class="muted">No persona file.</p>');
 }
 

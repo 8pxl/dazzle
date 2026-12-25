@@ -2,8 +2,8 @@
 // One HTML file, two fonts, a handful of JSON routes. Everything it shows comes through the same
 // board functions the CLI uses.
 import type { Database } from "bun:sqlite";
-import { existsSync, readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { getAgent, roster } from "./agents";
 import * as board from "./board";
 import { getMeta, openDb } from "./db";
@@ -89,7 +89,34 @@ function output(db: Database, dir: string, run: number, tail: number) {
   return t;
 }
 
-/** One agent: what it is doing now and what woke it, the threads it holds, its persona and its runs. */
+const NOTE_CHARS = 100_000; // a note longer than this is cut short on the page
+
+/**
+ * The files directly in an agent's notes folder, index.md first, read only. Names come from the
+ * folder's own listing, never from the request, and only regular files are read: a link, or a file
+ * swapped for one meanwhile (O_NOFOLLOW), is left alone, so nothing outside the folder is shown.
+ */
+function notes(dir: string, name: string): { file: string; text: string }[] {
+  const folder = paths(dir).notes(name);
+  if (!existsSync(folder)) return [];
+  const files = readdirSync(folder, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name);
+  files.sort((a, b) => Number(b === "index.md") - Number(a === "index.md") || a.localeCompare(b));
+  return files.flatMap((file) => {
+    let fd: number | undefined;
+    try {
+      fd = openSync(join(folder, file), constants.O_RDONLY | constants.O_NOFOLLOW);
+      if (!fstatSync(fd).isFile()) return [];
+      const text = readFileSync(fd, "utf8");
+      return [{ file, text: text.length > NOTE_CHARS ? `${text.slice(0, NOTE_CHARS)}\n\n… (${text.length - NOTE_CHARS} more characters)` : text }];
+    } catch {
+      return []; // gone, or turned into a link, since the listing
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  });
+}
+
+/** One agent: what it is doing now and what woke it, the threads it holds, its persona, notes and runs. */
 function agent(db: Database, dir: string, name: string) {
   const a = getAgent(db, name) ?? fail(`no agent named ${name}`);
   const now = team(db, dir).find((r) => r.name === name) ?? null;
@@ -105,6 +132,7 @@ function agent(db: Database, dir: string, name: string) {
     live: now?.run ? output(db, dir, now.run, 30) : null,
     holds: board.read(db, { name, human: false }, { state: "mine", limit: 100 }).msgs,
     persona: existsSync(persona) ? readFileSync(persona, "utf8") : "",
+    notes: notes(dir, name),
     runs: db.query("SELECT id, status, started_at, ended_at, usd, summary FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 100").all(name),
   };
 }

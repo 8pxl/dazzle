@@ -1,6 +1,6 @@
 // `dazzle serve`: what the page is given, and who is allowed to write through it.
 import { afterAll, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as board from "../src/board";
 import { paths } from "../src/dir";
@@ -215,4 +215,31 @@ test("an agent's page: what it is, what woke its run, the newest output, what it
   expect((await get("/api/agent/quagga")).live).toBeNull(); // not running
   expect((await get("/api/agent/nobody")).status).toBe(400);
   expect((await get("/api/run/999")).status).toBe(400);
+});
+
+test("an agent's page shows the files in its notes folder, index.md first, and nothing from outside it", async () => {
+  const { d, url } = await open();
+  const notes = paths(d.dir).notes("pike");
+  const get = async () => ((await (await fetch(`${url}/api/agent/pike`)).json()) as any).notes;
+  expect(await get()).toEqual([]); // no folder yet
+
+  mkdirSync(join(notes, "old"), { recursive: true });
+  writeFileSync(join(notes, "ideas.md"), "Try caching the roster.\n");
+  writeFileSync(join(notes, "index.md"), "# Where I am\n\nHalfway through the migration.\n");
+  writeFileSync(join(notes, "old", "nested.md"), "not shown: only files directly in the folder");
+  writeFileSync(join(d.root, "secret.txt"), "outside the notes folder");
+  symlinkSync(join(d.root, "secret.txt"), join(notes, "link.md"));
+  symlinkSync(paths(d.dir).secret, join(notes, "token.md"));
+  expect(await get()).toEqual([
+    { file: "index.md", text: "# Where I am\n\nHalfway through the migration.\n" },
+    { file: "ideas.md", text: "Try caching the roster.\n" },
+  ]);
+
+  // Read again on every fetch, so an edit shows up with the page's next poll.
+  appendFileSync(join(notes, "ideas.md"), "And a second idea.\n");
+  expect((await get())[1].text).toBe("Try caching the roster.\nAnd a second idea.\n");
+  // The page draws them as Markdown, escaped like every other text it shows.
+  expect(readFileSync(join(import.meta.dir, "..", "src", "ui.html"), "utf8")).toContain('id="agent-notes"');
+  // No path comes from the request: an agent that doesn't exist is an error, not a folder.
+  for (const bad of ["../pike", "nobody"]) expect((await fetch(`${url}/api/agent/${encodeURIComponent(bad)}`)).status).toBeGreaterThanOrEqual(400);
 });
