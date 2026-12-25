@@ -19,6 +19,7 @@ import { acceptGoal, goalState } from "./setup";
 import { now } from "./time";
 import type { Run } from "./transcript";
 import { consume, enqueue, type Pushed, pushable, spentToday } from "./wakes";
+import { makeWorktree } from "./worktree";
 
 /** The longest time between two ticks. */
 const TICK_MS = Number(process.env.DAZZLE_TICK_MS) || 2000;
@@ -92,6 +93,8 @@ export function fireSchedules(db: Database, f: Formula, from: Date, to: Date): v
 export class Supervisor {
   db: Database;
   f!: Formula;
+  private making = false; // git is making a worktree: one at a time, since several at once fight over the disk
+  private tried = new Set<string>(); // agents whose worktree git has just made, or could not make
   private p: ReturnType<typeof paths>;
   private offsets = new Map<number, number>(); // how far into each run's output we've read
   private minute = "";
@@ -137,7 +140,27 @@ export class Supervisor {
          WHERE w.status = 'pending' AND w.due_at <= ? AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.agent = w.agent AND r.status = 'running')`,
       )
       .all(now()) as { agent: string }[];
-    for (const { agent } of due) this.start(getAgent(this.db, agent)!);
+    for (const { agent } of due) if (this.housed(getAgent(this.db, agent)!)) this.start(getAgent(this.db, agent)!);
+  }
+
+  /** False until git has made the agent's worktree. What wakes the agent waits, and the tick after that starts it, there or in the project root. */
+  private housed(a: Agent): boolean {
+    if (agentConf(this.f, a).workspace !== "worktree" || this.tried.delete(a.name)) return true;
+    if (this.making && !existsSync(this.p.workspace(a.name))) return false;
+    try {
+      const state = makeWorktree(this.dir, a.name, (line) => log(this.db, line), () => {
+        this.making = false;
+        this.tried.add(a.name);
+        nudge(this.dir);
+      });
+      if (state !== "started") return !state;
+      this.making = true;
+      this.say(`git is making ${a.name}'s worktree`);
+      return false;
+    } catch (e) {
+      this.say(`${a.name}'s worktree: ${(e as Error).message}`);
+      return true;
+    }
   }
 
   /** How long the next tick can wait if nothing happens: less than usual if a timer, a retry or a schedule comes due after `from`. */

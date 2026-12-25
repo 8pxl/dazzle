@@ -353,7 +353,8 @@ The preamble tells agents what they can do. It doesn't prescribe a process.
 **Workspace modes:**
 
 - `worktree`: each agent gets its own git worktree on its own branch. This is
-  the default when the project is a git repo.
+  the default when the project is a git repo. Git makes it in a process of
+  its own before the agent's first run, so in a big repo nobody else waits.
 - `shared`: the agent works directly in the project root.
 - `private`: the agent gets a scratch directory.
 
