@@ -24,12 +24,14 @@ const BUILD = Bun.hash(ui).toString(36);
 
 const one = (db: Database, sql: string) => Object.values(db.query(sql).get() as Record<string, unknown>).join(".");
 
-/** A short string that changes whenever anything the page shows could have changed. */
+/** A short string that changes whenever anything the page shows could have changed. Every open tab asks for it every two seconds. */
 function revision(db: Database, dir: string): string {
   return [
     one(db, "SELECT coalesce(max(id), 0) FROM messages"),
-    one(db, "SELECT coalesce(max(id), 0), coalesce(group_concat(CASE status WHEN 'running' THEN id END), '') FROM runs"),
-    one(db, "SELECT coalesce(max(id), 0), count(CASE status WHEN 'pending' THEN 1 END) FROM wakes"),
+    one(db, "SELECT coalesce(max(id), 0) FROM runs"),
+    one(db, "SELECT coalesce(group_concat(id), '') FROM runs WHERE status = 'running'"),
+    one(db, "SELECT coalesce(max(id), 0) FROM wakes"),
+    one(db, "SELECT count(*) FROM wakes WHERE status = 'pending'"),
     getMeta(db, "goal_at"),
     getMeta(db, "formula_at"),
     existsSync(paths(dir).paused) ? "p" : "",
