@@ -409,11 +409,11 @@ echo $? > runs/<id>.exit'`, detached, in its own process group. Because the
 output and the exit code land in files, any later supervisor can tell how a run
 ended.
 
-**Messages pushed into a running agent (`push_messages`, Claude Code only, on
-unless `false`).** An adapter with `push` can take input while it works. The run reads
-its stdin from a FIFO, `runs/<id>.fifo`, which the run's own shell fills from
-`runs/<id>.stdin` with `tail -f`: the prompt as the first line, then whatever the
-supervisor appends. A second `tail -f` watches the output for the turn's result,
+**Messages pushed into a running agent (`push_messages`, Claude Code only; unset, it
+is on for Linux and off elsewhere, where nobody has tried it).** An adapter with
+`push` can take input while it works. The run reads its stdin from a FIFO,
+`runs/<id>.fifo`, which the run's own shell fills from `runs/<id>.stdin` with
+`tail -f`: the prompt as the first line, then whatever the supervisor appends. A second `tail -f` watches the output for the turn's result,
 which closes the harness's input so it exits; it needs no supervisor to finish.
 If a part of that shell fails, the supervisor steps in: it closes the input of a
 run still open 30 seconds after its turn ended, or whose output stopped in the

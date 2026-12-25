@@ -300,7 +300,8 @@ export class Supervisor {
       const file = (ext: string) => this.p.run(a.name, id, ext);
       const prompt = buildPrompt(this.db, this.dir, this.f, a, { runId: id, resumed: !!sessionId, cwd, wakes });
       writeAtomic(file("prompt"), prompt);
-      const live = conf.push_messages !== false && adapter.push ? file("fifo") : undefined;
+      // Unset means on only where it has been tried: nobody has run a live run's shell on macOS yet.
+      const live = (conf.push_messages ?? process.platform === "linux") && adapter.push ? file("fifo") : undefined;
       if (live) writeAtomic(file("stdin"), adapter.push!.line(prompt) + "\n");
       const cmd = adapter.command({ promptFile: file("prompt"), sessionId, model: conf.model, effort: conf.effort, permissionMode: conf.permission_mode, command: conf.command, live });
       const env: Record<string, string> = {};

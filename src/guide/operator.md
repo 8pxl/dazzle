@@ -88,8 +88,9 @@ dazzle serve
   steps, so you can stop it or change its course. A step already running, such as
   a long test, finishes first. To let agents finish undisturbed, set
   `push_messages = false` in `dazzle.toml` (under `[defaults]`, `[lead]` or an
-  `[[agent]]`, then `dazzle apply`): messages then wait until the run ends. **Only
-  Claude Code has this so far;** on other harnesses messages always wait.
+  `[[agent]]`, then `dazzle apply`): messages then wait until the run ends. Outside
+  Linux that is the default, and `true` turns it on. **Only Claude Code has this so
+  far;** on other harnesses messages always wait.
 - **Pinned rules** are `[[rule]]` entries in `dazzle.toml`. Every agent sees them
   in its context, and no agent can change them. Run `dazzle apply` after editing.
 - **`dazzle pause`** stops all wakes and agent writes at once. Running agents can

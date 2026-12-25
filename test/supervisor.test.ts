@@ -332,7 +332,7 @@ test("wait blocks until something arrives, and never returns the same thing twic
   expect((await dz(d, ["wait", "--timeout", "0.3s", "--json"], { as: "zebroid" })).json()).toEqual([]);
 });
 
-test("push_messages is on unless set to false, for everyone, the lead or one agent", async () => {
+test("push_messages: true and false decide for everyone, the lead or one agent; unset is on for Linux only", async () => {
   const args = async (conf: (extra: string) => string) => {
     const root = (await mk()).root, bin = join(root, "bin");
     mkdirSync(bin);
@@ -347,21 +347,21 @@ cat >/dev/null`, { mode: 0o755 });
     for (const a of ["quagga", "grevy", "pike"]) expect(await done(d, a)).toMatchObject([{ status: "ok" }]);
     return Object.fromEntries(readFileSync(join(root, "args"), "utf8").trim().split("\n").map((l) => [l.split(" ")[0], l.includes("--input-format stream-json")]));
   };
-  const agent = `[[agent]]\npersona = "GOAL.md"\n`, off = "push_messages = false\n", on = "push_messages = true\n";
+  const agent = `[[agent]]\npersona = "GOAL.md"\n`, off = "push_messages = false\n", on = "push_messages = true\n", unset = process.platform === "linux";
   const got = await Promise.all([
     args((ws) => `[defaults]\n${ws}[lead]\n${off}${agent}`),
     args((ws) => `[defaults]\n${ws}${agent}${off}`),
     args((ws) => `[defaults]\n${ws}${off}[lead]\n${on}${agent}`),
   ]);
   expect(got).toEqual([
-    { quagga: false, grevy: true, pike: true },
-    { quagga: true, grevy: false, pike: true },
+    { quagga: false, grevy: unset, pike: unset },
+    { quagga: unset, grevy: false, pike: unset },
     { quagga: true, grevy: false, pike: false },
   ]);
 });
 
 test("a shown message is read if the agent did something after it, even if the supervisor sees all of it only later", async () => {
-  const d = await mk({ toml: `[dazzle]\nname = "t"\nhuman = "kei"\n[defaults]\nworkspace = "shared"\n[lead]\nharness = "command"\ncommand = "true"\n`, agents: ["pike", "zebroid"] });
+  const d = await mk({ toml: `[dazzle]\nname = "t"\nhuman = "kei"\n[defaults]\nworkspace = "shared"\npush_messages = true\n[lead]\nharness = "command"\ncommand = "true"\n`, agents: ["pike", "zebroid"] });
   const bin = join(d.root, "bin");
   mkdirSync(bin);
   // Run 1 is shown a message before it runs `dazzle sleep`, one after it, which it still acts on, and one as it ends.
@@ -403,7 +403,7 @@ test("push_messages: the human's and the lead's messages reach a running Claude 
   // A fake `claude` that, like the real one with --replay-user-messages, echoes each input line when
   // it shows it to the agent (held back while `hold` exists), and ends its turn when `finish` exists.
   const d = await mk({
-    toml: `[dazzle]\nname = "t"\nhuman = "kei"\n[defaults]\nharness = "claude-code"\nworkspace = "shared"\n[lead]\nharness = "command"\ncommand = "true"\n`,
+    toml: `[dazzle]\nname = "t"\nhuman = "kei"\n[defaults]\nharness = "claude-code"\nworkspace = "shared"\npush_messages = true\n[lead]\nharness = "command"\ncommand = "true"\n`,
     agents: ["pike", "zebroid"],
   });
   const bin = join(d.root, "bin"), flag = (f: string) => join(d.dir, f);
@@ -474,7 +474,7 @@ wait`,
 
 test("a live run ends, and loses nothing, when a part of its shell is broken", async () => {
   const d = await mk({
-    toml: `[dazzle]\nname = "t"\nhuman = "kei"\n[defaults]\nharness = "claude-code"\nworkspace = "shared"\n[lead]\nharness = "command"\ncommand = "true"\n`,
+    toml: `[dazzle]\nname = "t"\nhuman = "kei"\n[defaults]\nharness = "claude-code"\nworkspace = "shared"\npush_messages = true\n[lead]\nharness = "command"\ncommand = "true"\n`,
     agents: ["pike", "zebroid", "saola"],
   });
   const bin = join(d.root, "bin");
