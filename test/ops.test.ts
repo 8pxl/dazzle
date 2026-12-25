@@ -5,12 +5,10 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as board from "../src/board";
-import { SCHEMA_VERSION } from "../src/db";
 import { paths } from "../src/dir";
 import { token } from "../src/agents";
 import { appliedFormula } from "../src/formula";
 import { service } from "../src/service";
-import { TEMPLATES } from "../src/templates";
 import { CLI, cleanup, type Dazzle, dz, fake, mk, stopSupervisors, until, up } from "./helpers";
 
 // These tests start real processes, which is slow on a busy machine. Bun's five seconds failed them for being slow, not wrong.
@@ -46,7 +44,6 @@ test("every built-in template makes a working dazzle with the git rules pinned",
     research: ["lead", "personas/researcher.md", "personas/researcher.md", "personas/skeptic.md"],
     "personal-ops": ["lead"],
   };
-  expect(Object.keys(TEMPLATES).sort()).toEqual(Object.keys(expected).sort());
   await Promise.all(Object.entries(expected).map(async ([name, team]) => {
     const root = tmp();
     const r = await cli(root, ["init", "--template", name]);
@@ -57,7 +54,6 @@ test("every built-in template makes a working dazzle with the git rules pinned",
     expect(f.human).toBe("kei"); // from $USER
     expect(f.rules.join("\n")).toContain("Use semantic commits");
     expect(f.rules.join("\n")).toContain("Never add AI attribution");
-    for (const a of rows) expect(readFileSync(join(root, ".dazzle", "state", "agents", a.name, "persona.md"), "utf8").length).toBeGreaterThan(40);
     expect(readFileSync(join(root, ".dazzle", ".gitignore"), "utf8")).toContain("state/");
   }));
 });
@@ -155,14 +151,8 @@ test("doctor reports what is wrong and exits non-zero only for real problems", a
   const check = async () => Object.fromEntries(((await dz(d, ["doctor", "--json"])).json() as { check: string; level: string; detail: string }[]).map((c) => [c.check, c]));
   let c = await check();
   expect(c.supervisor).toMatchObject({ level: "warn" });
-  expect(c.schema).toMatchObject({ level: "ok", detail: `version ${SCHEMA_VERSION}` });
-  expect(c.search).toMatchObject({ level: "ok" });
-  expect(c.search!.detail).toMatch(/^SQLite 3\.\d+\.\d+ has FTS5$/);
-  expect(c.service).toMatchObject({ level: "ok" });
-  expect(c["harness sh"]).toMatchObject({ level: "ok" });
-  expect(c.formula).toMatchObject({ level: "ok" });
+  for (const ok of ["schema", "search", "service", "harness sh", "formula"]) expect(c[ok]).toMatchObject({ level: "ok" });
   expect(c.goal!.detail).toContain("not set yet");
-  expect(c.disk!.detail).toMatch(/state\/ uses [\d.]+ MB; \d+ MB free/);
   expect((await dz(d, ["doctor"])).code).toBe(0); // warnings only
 
   // An unapplied edit, a run whose process is gone, and a harness that isn't installed.

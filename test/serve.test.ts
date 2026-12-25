@@ -43,7 +43,7 @@ test("the page arrives with the board in it and asks nobody else for anything", 
   }
 });
 
-test("state lists threads in every state, and answers 204 until something changes", async () => {
+test("state lists threads in every state, and answers 204 until the board or the build changes", async () => {
   const { d, url, state } = await open();
   const pike = { name: "pike", human: false };
   const open1 = says("pike", "open one", d).id, held = says("pike", "held one", d).id, done = says("pike", "done one", d).id, old = says("pike", "old one", d).id;
@@ -58,6 +58,10 @@ test("state lists threads in every state, and answers 204 until something change
   expect(s.agents.map((a: any) => a.name)).toContain("pike");
 
   expect((await fetch(`${url}/api/state?rev=${encodeURIComponent(s.rev)}`)).status).toBe(204);
+  // A tab that last polled a server on another build gets the full state, not a 204, even if the board is unchanged.
+  const rebuilt = await fetch(`${url}/api/state?rev=${encodeURIComponent(s.rev.replace(s.build, "older"))}`);
+  expect(rebuilt.status).toBe(200);
+  expect(((await rebuilt.json()) as any).build).toBe(s.build);
   says("pike", "a reply", d, open1);
   const next = await fetch(`${url}/api/state?rev=${encodeURIComponent(s.rev)}`);
   expect(next.status).toBe(200);
@@ -72,17 +76,6 @@ test("state lists threads in every state, and answers 204 until something change
   board.tag(d.db, pike, held, ["web-app"]);
   const tagged = await fetch(`${url}/api/state?rev=${encodeURIComponent(s.rev)}`);
   expect(((await tagged.json()) as any).threads.find((t: any) => t.id === held).tags).toEqual(["web-app"]);
-});
-
-test("state names the page the server sends, so a tab left open from an older build can tell", async () => {
-  const { url, state } = await open();
-  const s = await state();
-  expect((await state()).build).toBe(s.build); // the same page gives the same build
-  expect(await (await fetch(url)).text()).toContain(`"build":"${s.build}"`);
-  // A tab that last polled a server on another build gets the full state, not a 204, even if the board is unchanged.
-  const res = await fetch(`${url}/api/state?rev=${encodeURIComponent(s.rev.replace(s.build, "older"))}`);
-  expect(res.status).toBe(200);
-  expect(((await res.json()) as any).build).toBe(s.build);
 });
 
 test("writes act as the human: post, reply, resolve with a note, archive, mark seen", async () => {

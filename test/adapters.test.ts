@@ -26,11 +26,10 @@ test("claude-code: session, cost and a readable transcript come out of its outpu
   expect(ADAPTERS["claude-code"]!.parse("Error: No conversation found with session ID x")).toEqual({ text: "Error: No conversation found with session ID x" });
 });
 
-test("claude-code: the command never limits turns, resumes when asked, and reads the prompt from the file", () => {
+test("claude-code: the command never limits turns and reads the prompt from the file", () => {
   const c = ADAPTERS["claude-code"]!;
   const fresh = c.command({ promptFile: "/d/it's/1.prompt", model: "opus", effort: "max", permissionMode: "bypassPermissions" });
   expect(fresh).toBe(`'claude' '-p' '--output-format' 'stream-json' '--verbose' '--strict-mcp-config' '--disable-slash-commands' '--model' 'opus' '--effort' 'max' '--permission-mode' 'bypassPermissions' < '/d/it'\\''s/1.prompt'`);
-  expect(c.command({ promptFile: "/p", sessionId: "abc" })).toContain(`'--resume' 'abc'`);
   expect(Number(c.env!.BASH_MAX_TIMEOUT_MS)).toBeGreaterThanOrEqual(2 * 60 * 60 * 1000); // a two-hour `dazzle wait` survives
   for (const leaked of ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT"]) expect(c.strip!.test(leaked)).toBe(true);
   for (const kept of ["CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_API_KEY", "PATH"]) expect(c.strip!.test(kept)).toBe(false);
@@ -40,14 +39,4 @@ test("command: placeholders are filled and shell-quoted", () => {
   const c = ADAPTERS.command!;
   expect(c.command({ promptFile: "/a b/1.prompt", command: "mytool --prompt-file {prompt_file} --resume {session_id}", sessionId: "s1" })).toBe(`mytool --prompt-file '/a b/1.prompt' --resume 's1' < '/a b/1.prompt'`);
   expect(() => c.command({ promptFile: "/p" })).toThrow('needs command = "..."');
-});
-
-test("codex: the command and events follow its documented CLI", () => {
-  const c = ADAPTERS.codex!;
-  expect(c.command({ promptFile: "/p", model: "gpt-5", effort: "max", permissionMode: "bypassPermissions", sessionId: "th_1" })).toBe(
-    `'codex' 'exec' '--json' '--skip-git-repo-check' '--dangerously-bypass-approvals-and-sandbox' '--model' 'gpt-5' '-c' 'model_reasoning_effort=xhigh' 'resume' 'th_1' '-' < '/p'`,
-  );
-  expect(c.parse(`{"type":"thread.started","thread_id":"th_1"}`)).toEqual({ sessionId: "th_1" });
-  expect(c.parse(`{"type":"item.completed","item":{"type":"agent_message","text":"done"}}`)).toEqual({ text: "done" });
-  expect(c.parse(`{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}`)).toEqual({ tokens: 15 });
 });

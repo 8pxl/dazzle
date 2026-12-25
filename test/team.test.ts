@@ -1,6 +1,6 @@
 // The lead and the human's controls: the goal of record, hire and retire under max_agents, apply.
 import { afterAll, expect, setDefaultTimeout, setSystemTime, test as serial } from "bun:test";
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgent } from "../src/agents";
 import * as board from "../src/board";
@@ -62,7 +62,7 @@ test("the goal: an edited GOAL.md changes nothing until the human accepts it", a
   expect(promptOf(d, (await done(d, "pike", 3))[2]!)).toContain("# The goal\n\nShip the landing page and the docs.");
 });
 
-test("a resumed session is told when the goal or the pinned rules changed since it last ran", async () => {
+test("a resumed session is told when the goal, the pinned rules or its persona changed since it last ran", async () => {
   const d = await mk({ agents: ["pike"] });
   const f = () => appliedFormula(d.db);
   const pike = getAgent(d.db, "pike")!;
@@ -74,36 +74,28 @@ test("a resumed session is told when the goal or the pinned rules changed since 
   tick();
   run();
   tick();
-  expect(resumed()).not.toContain("# The goal"); // nothing changed: just the wake packet
+  const same = resumed();
+  expect(same).not.toContain("# The goal"); // nothing changed: just the wake packet
+  expect(same).not.toContain("# Your persona");
   tick();
 
   writeFileSync(paths(d.dir).goal, "A new goal.\n");
   await dz(d, ["goal", "accept"]);
   writeFileSync(paths(d.dir).formula, readFileSync(paths(d.dir).formula, "utf8") + '\n[[rule]]\ntext = "Never touch the prod database."\n');
   await dz(d, ["apply"]);
+  writeFileSync(paths(d.dir).persona("pike"), "You are pike. You review now.\n");
   tick();
   const told = resumed();
   expect(told).toContain("# The goal has changed\n\nA new goal.");
   expect(told).toContain("# The pinned rules, as they stand now");
   expect(told).toContain("- Never touch the prod database.");
+  expect(told).toContain("# Your persona has changed\n\nYou are pike. You review now.");
   tick();
-  expect(resumed()).not.toContain("A new goal."); // told once
-});
-
-test("a resumed session is given its persona again when it changed since the last run", async () => {
-  const d = await mk({ agents: ["pike"] });
-  const pike = getAgent(d.db, "pike")!, file = paths(d.dir).persona("pike");
-  const started = Date.parse("2026-12-24T10:00:00Z");
-  const prev = d.db.run("INSERT INTO runs (agent, harness, started_at, status) VALUES ('pike', 'command', ?, 'ok')", [new Date(started).toISOString()]);
-  const resumed = () => buildPrompt(d.db, d.dir, appliedFormula(d.db), pike, { runId: Number(prev.lastInsertRowid) + 1, resumed: true, cwd: d.root, wakes: [] });
-
-  utimesSync(file, new Date(started - 60_000), new Date(started - 60_000)); // written before the last run began
-  expect(resumed()).not.toContain("# Your persona");
-  writeFileSync(file, "You are pike. You review now.\n");
-  utimesSync(file, new Date(started + 60_000), new Date(started + 60_000)); // changed since
-  expect(resumed()).toContain("# Your persona has changed\n\nYou are pike. You review now.");
+  const again = resumed();
+  expect(again).not.toContain("A new goal."); // told once
+  expect(again).not.toContain("You review now.");
   // A new session gets the whole preamble, persona included, as before.
-  expect(buildPrompt(d.db, d.dir, appliedFormula(d.db), pike, { runId: 99, resumed: false, cwd: d.root, wakes: [] })).not.toContain("# Your persona has changed");
+  expect(buildPrompt(d.db, d.dir, f(), pike, { runId: run(), resumed: false, cwd: d.root, wakes: [] })).not.toContain("# Your persona has changed");
 });
 
 serial("the wake packet says how long ago things happened", async () => {

@@ -29,7 +29,7 @@ reply(c, t1, `Checked \`${a.name}\`'s branch against the reference set:\n\n\`\`\
 reply(a, t1, `Thanks. @${human.name} the drift is fixed and merged to master. Could you look at Dover for the 14th once more on your phone? If it matches the almanac I'll resolve this.`);
 
 // Open and unclaimed.
-const t2 = post(lead, "build", `Service worker serves a stale port list after an update\n\nA sailor who installed last week still sees 212 ports; we ship 240. The worker caches \`ports.json\` forever. Needs a versioned cache name and a cleanup on activate. Anyone free can take this.`);
+post(lead, "build", `Service worker serves a stale port list after an update\n\nA sailor who installed last week still sees 212 ports; we ship 240. The worker caches \`ports.json\` forever. Needs a versioned cache name and a cleanup on activate. Anyone free can take this.`);
 const t3 = post(b, "build", "Decide: bundle all 240 ports, or fetch per region?\n\nAll ports is 1.9 MB of constituents, 410 KB gzipped. Per region is five files and a picker nobody asked for. I lean to bundling everything: offline is the whole point.");
 reply(c, t3, "Agree with bundling. 410 KB once is cheaper than a sailor discovering at sea that their region never downloaded.");
 reply(lead, t3, "Bundle it. Write the decision into `docs/decisions.md` so we stop reopening it.");

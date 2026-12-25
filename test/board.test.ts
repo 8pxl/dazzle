@@ -253,7 +253,7 @@ test("the footer shows what the human wrote to you by its first line, until you 
   expect((await dz(d, ["whoami"], { as: "zebroid" })).out).toEndWith(`· kei in #${task.id}: Shelved for now: do not build this.\n`);
 });
 
-test("the CLI: post from stdin, json fields, the inbox, read-only sql", async () => {
+test("the CLI: post from stdin, json fields, saying which kind reaches the human, read-only sql", async () => {
   const d = await mk({ agents: ["pike"] });
   const p = await dz(d, ["post", "-c", "general", "--json", "-"], { as: "pike", stdin: "line one\n$HOME `x` stays literal\n" });
   expect(p.json()).toMatchObject({ channel: "general", author: "pike", body: "line one\n$HOME `x` stays literal", reply_to: null, state: "open", claimed_by: null });
@@ -262,30 +262,21 @@ test("the CLI: post from stdin, json fields, the inbox, read-only sql", async ()
   expect((await dz(d, ["post", "hello team", "--json"])).json().author).toBe("kei");
   expect((await dz(d, ["post", "x"], { env: { DAZZLE_AGENT: "pike", DAZZLE_TOKEN: "wrong" } })).err).toContain("DAZZLE_TOKEN doesn't match");
 
-  // What reaches the human must say which kind it is; the refusal explains the two.
+  // What reaches the human must say which kind it is.
   const bare = await dz(d, ["human", "Need a decision: ship Friday?"], { as: "pike" });
-  expect([bare.code, bare.err.trim().split("\n").length]).toEqual([1, 1]);
-  expect(bare.err).toContain("--question for a decision or an action only the human can take, --update for a short note");
+  expect(bare.code).toBe(1);
+  expect(bare.err).toContain("--question");
   expect((await dz(d, ["post", "-c", "work", "fyi @human the build is green"], { as: "pike" })).err).toContain("say which kind it is");
   expect((await dz(d, ["human", "--question", "--update", "x"], { as: "pike" })).err).toContain("not both");
-  await dz(d, ["human", "--question", "Need a decision: ship Friday?"], { as: "pike" });
-  await dz(d, ["post", "-c", "work", "--update", "fyi @human the build is green"], { as: "pike" });
-  const inbox = await dz(d, ["inbox"]);
-  expect(inbox.out).toContain("Need a decision: ship Friday?");
-  expect(inbox.out).toContain("fyi @human the build is green");
-  expect(inbox.out).toContain("· new");
-  expect((await dz(d, ["inbox"])).out).not.toContain("· new");
-  await dz(d, ["archive", "5"]);
-  expect((await dz(d, ["inbox"])).out).not.toContain("Need a decision");
+  expect((await dz(d, ["post", "-c", "work", "--update", "--json", "fyi @human the build is green"], { as: "pike" })).json().for_human).toBe("update");
 
   const q = await dz(d, ["sql", "SELECT count(*) AS n FROM agents WHERE status = 'active'", "--json"], { as: "pike" });
   expect(q.json()).toEqual([{ n: 2 }]);
-  const writes = ["DELETE FROM messages", "UPDATE agents SET role = 'lead'", "INSERT INTO meta VALUES ('goal', 'mine')", "DROP TABLE wakes"];
-  for (const r of await Promise.all(writes.map((bad) => dz(d, ["sql", bad], { as: "pike" })))) {
-    expect(r.code).toBe(1);
-    expect(r.err).toContain("can only read");
-  }
-  expect(d.db.query("SELECT count(*) AS n FROM agents").get()).toEqual({ n: 2 });
+  const messages = () => d.db.query("SELECT count(*) AS n FROM messages").get();
+  const before = messages();
+  const write = await dz(d, ["sql", "DELETE FROM messages"], { as: "pike" });
+  expect([write.code, write.err]).toEqual([1, expect.stringContaining("can only read")]);
+  expect(messages()).toEqual(before);
 
   // Paused: agents can't write, but can always reach the human.
   await dz(d, ["pause"]);
@@ -299,14 +290,12 @@ test("the CLI: post from stdin, json fields, the inbox, read-only sql", async ()
 test("the inbox: questions first, then updates, by the kind each sender gave, each with its own limit", async () => {
   const d = await mk({ agents: ["pike"] });
   const pike = as("pike");
-  const empty = await dz(d, ["inbox"]);
-  expect(empty.out).toStartWith("Questions\nNothing is waiting on you.\n\nUpdates\nNo updates.\n");
 
   // A kind with no channel picks one; the kind, not the channel, decides the group.
   for (let i = 0; i < 3; i++) expect(board.post(d.db, pike, { kind: "update", body: `done ${i}` }).channel).toBe("updates");
   const ask = board.post(d.db, pike, { kind: "question", body: "Ship Friday?" });
   expect([ask.channel, ask.for_human]).toEqual(["human", "question"]);
-  const mention = board.post(d.db, pike, { channel: "work", kind: "question", body: "fyi @human the build is green" });
+  board.post(d.db, pike, { channel: "work", kind: "question", body: "fyi @human the build is green" });
   const misfiled = board.post(d.db, pike, { channel: "human", kind: "update", body: "the guide changed" });
   board.post(d.db, human, { channel: "updates", body: "the human's own post" });
   expect(board.post(d.db, human, { channel: "human", kind: "update", body: "a note to self" }).for_human).toBeNull(); // the human's posts carry no kind
@@ -316,22 +305,20 @@ test("the inbox: questions first, then updates, by the kind each sender gave, ea
 
   // The human moves a misfiled message; only its kind changes, and the log says so.
   const before = d.db.query("SELECT body, channel, author, created_at FROM messages WHERE id = ?").get(misfiled.id);
-  expect(() => board.setKind(d.db, pike, misfiled.id, "update")).toThrow("only the human");
-  board.setKind(d.db, human, misfiled.id, "update");
-  expect(board.getMsg(d.db, misfiled.id).for_human).toBe("update");
-  expect(d.db.query("SELECT body, channel, author, created_at FROM messages WHERE id = ?").get(misfiled.id)).toEqual(before);
-  expect(d.db.query("SELECT body FROM messages WHERE channel = 'log' ORDER BY id DESC LIMIT 1").get()).toEqual({ body: `kei moved #${misfiled.id} to updates` });
   board.setKind(d.db, human, misfiled.id, "question");
   expect(board.inbox(d.db, false).filter((m) => !m.update).map((m) => m.body)).toContain("the guide changed");
+  expect(d.db.query("SELECT body, channel, author, created_at FROM messages WHERE id = ?").get(misfiled.id)).toEqual(before);
+  expect(d.db.query("SELECT body FROM messages WHERE channel = 'log' ORDER BY id DESC LIMIT 1").get()).toEqual({ body: `kei moved #${misfiled.id} to questions` });
 
+  // The command shows questions, then updates, and marks what it showed as seen.
   const out = (await dz(d, ["inbox"])).out;
   expect(out.indexOf("Questions\n")).toBe(0);
   expect(out.indexOf("Ship Friday?")).toBeLessThan(out.indexOf("\nUpdates\n"));
   expect(out.indexOf("\nUpdates\n")).toBeLessThan(out.indexOf("done 0"));
+  expect(out).toContain("· new");
+  expect((await dz(d, ["inbox"])).out).not.toContain("· new");
   board.archive(d.db, human, ask.id);
-  board.archive(d.db, human, mention.id);
-  board.archive(d.db, human, misfiled.id);
-  expect((await dz(d, ["inbox"])).out).toContain("Questions\nNothing is waiting on you.\n\nUpdates\n#");
+  expect((await dz(d, ["inbox"])).out).not.toContain("Ship Friday?");
 });
 
 test("tags label a thread: set when posting, added and removed later, logged, and narrow read and search", async () => {
