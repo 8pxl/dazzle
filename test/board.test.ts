@@ -311,20 +311,13 @@ test("the inbox: questions first, then updates, by the kind each sender gave, ea
   const box = board.inbox(d.db, false, 2);
   expect(box.map((m) => [m.body, m.update])).toEqual([["Ship Friday?", false], ["fyi @human the build is green", false], ["done 2", true], ["the guide changed", true]]);
 
-  // Messages from before kinds were stored keep their old grouping, by channel.
-  d.db.run("UPDATE messages SET for_human = NULL WHERE id IN (?, ?)", [ask.id, misfiled.id]);
-  expect(board.inbox(d.db, false).filter((m) => m.update).map((m) => m.body)).toEqual(["done 0", "done 1", "done 2"]);
-  d.db.run("UPDATE messages SET for_human = 'question' WHERE id = ?", [ask.id]);
-
   // The human moves a misfiled message; only its kind changes, and the log says so.
   const before = d.db.query("SELECT body, channel, author, created_at FROM messages WHERE id = ?").get(misfiled.id);
-  expect(() => board.setKind(d.db, pike, misfiled.id, "update")).toThrow("only the human");
-  board.setKind(d.db, human, misfiled.id, "update");
-  expect(board.getMsg(d.db, misfiled.id).for_human).toBe("update");
-  expect(d.db.query("SELECT body, channel, author, created_at FROM messages WHERE id = ?").get(misfiled.id)).toEqual(before);
-  expect(d.db.query("SELECT body FROM messages WHERE channel = 'log' ORDER BY id DESC LIMIT 1").get()).toEqual({ body: `kei moved #${misfiled.id} to updates` });
+  expect(() => board.setKind(d.db, pike, misfiled.id, "question")).toThrow("only the human");
   board.setKind(d.db, human, misfiled.id, "question");
   expect(board.inbox(d.db, false).filter((m) => !m.update).map((m) => m.body)).toContain("the guide changed");
+  expect(d.db.query("SELECT body, channel, author, created_at FROM messages WHERE id = ?").get(misfiled.id)).toEqual(before);
+  expect(d.db.query("SELECT body FROM messages WHERE channel = 'log' ORDER BY id DESC LIMIT 1").get()).toEqual({ body: `kei moved #${misfiled.id} to questions` });
 
   const out = (await dz(d, ["inbox"])).out;
   expect(out.indexOf("Questions\n")).toBe(0);
@@ -367,9 +360,12 @@ test("tags label a thread: set when posting, added and removed later, logged, an
   expect(board.getMsg(d.db, id).body).toBe("The inbox header is missing.");
 }, 30_000);
 
-test("a board from before tags opens with every message as it was, and can be tagged", async () => {
+test("a board from before tags opens with every message as it was, and old messages for the human get a kind", async () => {
   const d = await mk({ agents: ["pike"] });
   const m = board.post(d.db, as("pike"), { body: "Written before tags existed." });
+  const ask = board.post(d.db, as("pike"), { channel: "work", kind: "question", body: "@human ship it?" });
+  const done = board.post(d.db, as("pike"), { kind: "update", body: "Shipped." });
+  board.post(d.db, human, { channel: "human", body: "A note to self." });
   d.db.exec("DROP TABLE tags; ALTER TABLE messages DROP COLUMN for_human; ALTER TABLE runs DROP COLUMN context; ALTER TABLE runs DROP COLUMN fresh_reason; PRAGMA user_version = 1"); // the board as that version left it
   const before = d.db.query("SELECT * FROM messages ORDER BY id").all();
   d.db.close();
@@ -378,8 +374,9 @@ test("a board from before tags opens with every message as it was, and can be ta
   expect(opened.map((r) => [r.code, r.err.trim()])).toEqual(Array.from({ length: 6 }, () => [0, ""]));
   d.db = openDb(paths(d.dir).db);
   expect(d.db.query("PRAGMA user_version").get()).toEqual({ user_version: SCHEMA_VERSION });
-  // Every later column is added empty: what was written stays as it was.
-  expect(d.db.query("SELECT * FROM messages ORDER BY id").all()).toEqual(before.map((r: any) => ({ ...r, for_human: null })));
+  // What was written stays as it was. A message for the human is filed by where it was sent.
+  const kinds: Record<number, string> = { [ask.id]: "question", [done.id]: "update" };
+  expect(d.db.query("SELECT * FROM messages ORDER BY id").all()).toEqual(before.map((r: any) => ({ ...r, for_human: kinds[r.id] ?? null })));
   expect(board.tag(d.db, as("pike"), m.id, ["old"]).tags).toEqual(["old"]);
 });
 

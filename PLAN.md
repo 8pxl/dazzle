@@ -203,7 +203,9 @@ messages_fts (body)                                         -- FTS5 index of mes
   says `--question` or `--update`, and the kind is stored in `for_human`. The
   inbox groups by it, not by channel. The human can move a misfiled message
   between the two in the web app, which changes only `for_human` and is logged.
-  Messages from before the column existed keep NULL and are grouped by channel.
+  Messages from before the column existed were given the kind their channel
+  implied (`updates` an update, `human` or a mention of the human a question),
+  and a system notice in `human` is a question.
 
 - **The board is the shared long-term memory.** Messages are append-only and
   kept forever. A correction is a new message with `reply_to`.

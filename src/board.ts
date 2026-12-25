@@ -89,10 +89,11 @@ export function resolveMentions(body: string, t: Team): { names: string[]; unkno
 /**
  * A system notice. `wake` names agents (or "human") who should be woken by it.
  * Outside `log` a notice starts an open thread, so it can be replied to, resolved and archived.
+ * In `human` it is a question for the human.
  */
 export function notice(db: Database, channel: string, body: string, wake: string[] = []): number {
-  const { lastInsertRowid } = db.run("INSERT INTO messages (thread_id, channel, author, body, kind, created_at, state) VALUES (0, ?, 'system', ?, 'system', ?, ?)", [
-    channel, body, now(), channel === "log" ? null : "open",
+  const { lastInsertRowid } = db.run("INSERT INTO messages (thread_id, channel, author, body, kind, created_at, state, for_human) VALUES (0, ?, 'system', ?, 'system', ?, ?, ?)", [
+    channel, body, now(), channel === "log" ? null : "open", channel === "human" ? "question" : null,
   ]);
   const id = Number(lastInsertRowid);
   db.run("UPDATE messages SET thread_id = id WHERE id = ?", [id]);
@@ -379,28 +380,21 @@ export function setCursor(db: Database, agent: string, channel: string, id: numb
   db.run("INSERT INTO cursors (agent, channel, last_id) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET last_id = max(last_id, excluded.last_id)", [agent, channel, id]);
 }
 
-// A message from before kinds were stored is grouped by where it was sent: in `updates` an update,
-// in `human` or mentioning the human a question. Messages with a kind are grouped by it alone.
-const LEGACY = "(m.for_human IS NULL AND m.channel != 'updates' AND (m.channel = 'human' OR EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value = 'human')))";
-
 /**
  * The human's inbox, in two groups, each newest last and each with its own limit so neither crowds
  * out the other: questions, then updates (`update: true`), by the kind their sender gave them.
  */
 export function inbox(db: Database, all: boolean, limit = 50): (Msg & { new: boolean; update: boolean })[] {
-  const group = (where: string, update: boolean) =>
+  const group = (kind: Kind) =>
     (db
       .query(
         `${COLUMNS}, EXISTS (SELECT 1 FROM wakes w WHERE w.agent = 'human' AND w.status = 'pending' AND w.source_msg = m.id) AS new FROM ${JOIN}
-         WHERE ${where} AND m.author != ? ${all ? "" : "AND r.state IN ('open', 'claimed')"} ORDER BY m.id DESC LIMIT ?`,
+         WHERE m.for_human = ? ${all ? "" : "AND r.state IN ('open', 'claimed')"} ORDER BY m.id DESC LIMIT ?`,
       )
-      .all(team(db).human, limit) as any[])
+      .all(kind, limit) as any[])
       .reverse()
-      .map((r) => ({ ...row(r), new: !!r.new, update }));
-  return [
-    ...group(`(${LEGACY} OR m.for_human = 'question')`, false),
-    ...group("(m.for_human = 'update' OR (m.for_human IS NULL AND m.channel = 'updates'))", true),
-  ];
+      .map((r) => ({ ...row(r), new: !!r.new, update: kind === "update" }));
+  return [...group("question"), ...group("update")];
 }
 
 /** The human moves a message between their questions and their updates, when its sender filed it wrong. */
@@ -410,7 +404,7 @@ export function setKind(db: Database, who: Who, id: number, kind: Kind): Msg {
   return db
     .transaction(() => {
       const m = getMsg(db, id);
-      if (m.kind !== "post" || m.author === who.name) fail(`#${id} isn't a message for you`);
+      if (!m.for_human) fail(`#${id} isn't a message for you`);
       db.run("UPDATE messages SET for_human = ? WHERE id = ?", [kind, id]);
       log(db, `${who.name} moved #${id} to ${kind === "update" ? "updates" : "questions"}`);
       return getMsg(db, id);

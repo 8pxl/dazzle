@@ -64,12 +64,17 @@ const MIGRATIONS = [
   ) WITHOUT ROWID;
   CREATE INDEX tags_tag ON tags(tag);
   `,
-  // What a message for the human is, said by its sender: question | update. Older messages keep NULL
-  // and are grouped by channel. (No SQL comment here: SQLite copies an added column's text into the schema.)
+  // What a message for the human is, said by its sender: question | update. Older messages are given
+  // one below. (No SQL comment here: SQLite copies an added column's text into the schema.)
   `ALTER TABLE messages ADD COLUMN for_human TEXT`,
   // How full the run's session was at its last turn, in tokens, and the reason given when someone else
   // asked for the agent's next run to start in a new session. (No SQL comments: SQLite keeps them in the schema.)
   `ALTER TABLE runs ADD COLUMN context INTEGER; ALTER TABLE runs ADD COLUMN fresh_reason TEXT`,
+  // Messages for the human from before kinds were stored get the kind their place gave them: in
+  // `updates` an update, in `human` or mentioning the human a question. The human's own posts carry none.
+  `UPDATE messages SET for_human = CASE WHEN channel = 'updates' THEN 'update' ELSE 'question' END
+   WHERE for_human IS NULL AND author != coalesce((SELECT json_extract(value, '$.human') FROM meta WHERE key = 'formula'), 'human')
+     AND (channel IN ('human', 'updates') OR EXISTS (SELECT 1 FROM json_each(mentions) WHERE value = 'human'))`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
