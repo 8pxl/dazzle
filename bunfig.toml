@@ -1,0 +1,3 @@
+[test]
+# One test run at a time on a machine: see test/lock.ts.
+preload = ["./test/lock.ts"]
