@@ -5,7 +5,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { type Agent, freshStart, getAgent, hire, retire, roster, token, workspace } from "./agents";
 import * as board from "./board";
-import { getMeta, openDb } from "./db";
+import { getMeta, openDb, sync } from "./db";
 import { Fail, fail, findDir, paths, registered } from "./dir";
 import { agentConf, appliedFormula, type Formula } from "./formula";
 import memberGuide from "./guide/member.md" with { type: "text" };
@@ -59,6 +59,7 @@ function live(c: Ctx): boolean {
 }
 
 function emit(data: unknown, text: string): void {
+  if (cached) sync(cached.db); // whoever reads this may act on it before the command has exited
   console.log(json ? JSON.stringify(data, null, 2) : text);
 }
 
@@ -83,6 +84,7 @@ function kindArg(a: Args): board.Kind | undefined {
 
 function posted(m: board.Msg & { unknown: string[] }, verb: string, idOnly: boolean): void {
   if (idOnly) {
+    sync(cached!.db);
     machine = true;
     return console.log(m.id);
   }

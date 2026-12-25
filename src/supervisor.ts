@@ -9,7 +9,7 @@ import { ADAPTERS } from "./adapters";
 import { type Agent, getAgent, killGroup, token, workspace } from "./agents";
 import { log, notice, team } from "./board";
 import { nextFire } from "./cron";
-import { getMeta, openDb, setMeta } from "./db";
+import { closeDb, getMeta, openDb, setMeta } from "./db";
 import { fail, paths, selfArgv, shq, writeAtomic } from "./dir";
 import { agentConf, appliedFormula, type Formula } from "./formula";
 import { buildPrompt, type Wake } from "./prompt";
@@ -383,6 +383,6 @@ export async function down(dir: string, kill: boolean): Promise<{ stopped: boole
     // What those runs were woken for goes back in the queue for the next `dazzle up`.
     db.run(`UPDATE wakes SET status = 'pending', run_id = NULL WHERE status = 'taken' AND run_id IN (${runs.map((r) => r.id).join(",") || "NULL"})`);
   }
-  db.close();
+  closeDb(db);
   return { stopped: !!pid, runs: runs.length };
 }

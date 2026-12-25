@@ -380,7 +380,7 @@ export function markSeen(db: Database, who: Who, msgs: Msg[], cursors: boolean):
 }
 
 export function setCursor(db: Database, agent: string, channel: string, id: number): void {
-  db.run("INSERT INTO cursors (agent, channel, last_id) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET last_id = max(last_id, excluded.last_id)", [agent, channel, id]);
+  db.run("INSERT INTO cursors (agent, channel, last_id) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET last_id = excluded.last_id WHERE excluded.last_id > last_id", [agent, channel, id]);
 }
 
 /**

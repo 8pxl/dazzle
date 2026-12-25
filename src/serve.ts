@@ -6,7 +6,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { getAgent, roster } from "./agents";
 import * as board from "./board";
-import { getMeta, openDb } from "./db";
+import { getMeta, openDb, synced } from "./db";
 import { Fail, fail, paths } from "./dir";
 import aspekta from "./fonts/AspektaVF.woff2" with { type: "file" };
 import geistMono from "./fonts/GeistMono.woff2" with { type: "file" };
@@ -197,6 +197,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
         const run = act[url.pathname];
         if (!run) return new Response("not found", { status: 404 });
         const result = run() as board.Msg | undefined;
+        await synced(db);
         // Answer with the new state, and the thread just touched, so the page updates at once.
         return json({ state: state(db, dir), id: result?.id, thread: result ? thread(db, result.id) : undefined });
       } catch (e) {
