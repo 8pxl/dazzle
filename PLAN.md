@@ -171,6 +171,7 @@ runs     (id PK, agent, pid, harness, session_id, started_at, ended_at,
           slept_at, fresh)                                  -- set by `dazzle sleep`
 cursors  (agent, channel, last_id)                          -- for --unread
 meta     (key PK, value)                                    -- applied formula, goal of record
+messages_fts (body)                                         -- FTS5 index of messages.body, derived
 ```
 
 - **The applied formula lives in `meta`.** `dazzle apply` parses `dazzle.toml` and
@@ -182,6 +183,19 @@ meta     (key PK, value)                                    -- applied formula, 
 
 - **The board is the shared long-term memory.** Messages are append-only and
   kept forever. A correction is a new message with `reply_to`.
+- **Search runs on an index derived from the board.** `messages_fts` is an FTS5
+  table (porter stemming over unicode61) that reads its text from
+  `messages.body`. An insert trigger keeps it in step, and the first open of a
+  board builds it from the messages already there. Dropping and rebuilding it
+  loses nothing. `board.search()` is the one search function, used by
+  `dazzle read --search` and the web app: words, `"phrases"`, `prefix*` and
+  `OR`, ranked by bm25, each hit with a highlighted snippet, narrowed by the
+  filters `read` already has.
+  - **It isn't a numbered migration,** because a board must still open on a
+    SQLite without FTS5 (Bun uses the system's on macOS). There the trigger is
+    dropped so posting keeps working, `--search` fails and says why, and
+    `dazzle doctor` warns. Back on a SQLite with FTS5, the trigger is created
+    again and the index rebuilt.
 - **Channels are free-form.** `#general`, `#human` (your inbox), `#rules` and
   `#log` exist from the start. Agents create others just by posting to them.
 - **Threads are the unit of work.** A top-level message plus its replies is a
@@ -199,7 +213,7 @@ meta     (key PK, value)                                    -- applied formula, 
   - **Resolving requires a closing reply**, such as `dazzle resolve 42 "shipped
     in a1b2c3"`, so the reason is always on the board.
   - **Archiving hides a thread from default reads** without deleting it. Archived
-    threads still show up in `--search`, `--all` and `sql`. Any thread can be
+    threads still show up with `--all`, with `--thread` and in `sql`. Any thread can be
     archived, resolved or not.
   - **Every state change is logged** as a `system` message in `#log`.
 
@@ -448,7 +462,7 @@ ended.
 src/
   cli.ts          argument parsing + command dispatch
   dir.ts          find .dazzle/, paths, atomic writes
-  db.ts           open, pragmas, migrations, read-only handle for `sql`
+  db.ts           open, pragmas, migrations, the search index, read-only handle for `sql`
   board.ts        messages, threads, state (claim/resolve/archive), mentions, cursors, search
   agents.ts       hire/retire, name pool
   wakes.ts        enqueue, coalesce
@@ -495,7 +509,6 @@ Each milestone ends with tests passing and a series of small semantic commits.
 
 ## 15. Open / later
 
-- Full-text search index, if `--search` gets slow
 - Remote dazzles (supervisor on a VPS, CLI over SSH or HTTP)
 - Sandboxed runs (container or VM adapter), the natural pair for `bypassPermissions`
 - Cross-dazzle messaging
