@@ -333,7 +333,7 @@ test("wait blocks until something arrives, and never returns the same thing twic
 
 test("push_messages: the human's and the lead's messages reach a running Claude Code agent once; teammates' wait", async () => {
   // A fake `claude` that, like the real one with --replay-user-messages, echoes each input line when
-  // it shows it to the agent (or never, once `deaf` exists), and ends its turn when `finish` exists.
+  // it shows it to the agent (held back while `hold` exists), and ends its turn when `finish` exists.
   const d = await mk({
     toml: `[dazzle]\nname = "t"\nhuman = "kei"\n[defaults]\nharness = "claude-code"\nworkspace = "shared"\npush_messages = true\n[lead]\nharness = "command"\ncommand = "true"\n`,
     agents: ["pike", "zebroid"],
@@ -346,7 +346,7 @@ test("push_messages: the human's and the lead's messages reach a running Claude 
 echo "$*" >> "${d.root}/args"
 echo '{"type":"system","subtype":"init","session_id":"s1"}'
 (until [ -f "${flag("finish")}" ]; do sleep 0.05; done; echo '{"type":"result","subtype":"success","total_cost_usd":0.01,"session_id":"s1","usage":{}}') &
-while IFS= read -r line; do [ -f "${flag("deaf")}" ] || printf '%s\\n' "$line"; done
+while IFS= read -r line; do while [ -f "${flag("hold")}" ]; do sleep 0.05; done; printf '%s\\n' "$line"; done
 wait`,
     { mode: 0o755 },
   );
@@ -373,10 +373,14 @@ wait`,
   expect(wake(note.id)).toEqual({ status: "pending", run_id: null });
   expect(out(r1.id)).not.toContain("CI is slow");
 
-  // Pushed but never shown before the run ends: the next run is woken for it, and gets it once.
-  writeFileSync(flag("deaf"), "");
+  // Pushed, but shown only after the agent has slept: it won't act on it, so the next run is woken for it, and gets it once.
+  writeFileSync(flag("hold"), "");
   const late = post(d.db, human, { body: "@pike one more thing: update the docs" });
   await until(() => wake(late.id).run_id === r1.id, "the late message to be pushed");
+  expect((await dz(d, ["sleep", "Switched to the old parser."], { as: "pike" })).code).toBe(0);
+  rmSync(flag("hold"));
+  await until(() => out(r1.id).includes("one more thing"), "the late message to be shown");
+  await sleep(2500); // a tick or so, in which it must not count as read
   expect(wake(late.id).status).toBe("pending");
   writeFileSync(flag("finish"), "");
   const [, r2] = await done(d, "pike", 2);

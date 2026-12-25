@@ -167,14 +167,15 @@ export class Supervisor {
     if (end < 0) return;
     this.offsets.set(r.id, from + end + 1);
     const parse = (ADAPTERS[r.harness] ?? ADAPTERS.command!).parse;
-    let context: number | undefined;
+    let context: number | undefined, slept: boolean | undefined;
     for (const line of buf.subarray(0, end).toString().split("\n")) {
       const e = parse(line);
       if (!e) continue;
       if (e.context !== undefined) context = e.context;
       if (e.sessionId) this.db.run("UPDATE runs SET session_id = ? WHERE id = ?", [e.sessionId, r.id]);
-      // A pushed message the agent has now been shown counts as read, by this run.
-      if (e.shown) consume(this.db, r.agent, [e.shown], r.id);
+      // A pushed message the agent has now been shown counts as read, by this run. Not once the run has
+      // slept: the agent has said goodbye and won't act on it, so it wakes the next run instead.
+      if (e.shown && !(slept ??= !!(this.db.query("SELECT slept_at FROM runs WHERE id = ?").get(r.id) as Run).slept_at)) consume(this.db, r.agent, [e.shown], r.id);
       if (e.usd !== undefined || e.tokens !== undefined) this.db.run("UPDATE runs SET usd = coalesce(?, usd), tokens = coalesce(?, tokens) WHERE id = ?", [e.usd ?? null, e.tokens ?? null, r.id]);
       // A session total, less what this agent's earlier runs in the same session were already charged.
       // A run that never reported one (a crash, say) is counted in the next run's share.
