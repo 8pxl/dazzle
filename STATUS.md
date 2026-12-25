@@ -14,7 +14,7 @@ Last updated: 2026-12-24, with all five milestones built.
 | README | Done |
 | Dazzle built with dazzle | Set up, and one change made that way. See the last section |
 
-`bun test` passes: 54 tests in about a minute on a Raspberry Pi, with no network
+`bun test` passes: 55 tests in about a minute on a Raspberry Pi, with no network
 and no LLM. `bunx tsc --noEmit` is clean. `bun run build` produces `dist/dazzle`.
 
 ## What works end to end, and how that was checked
