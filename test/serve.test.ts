@@ -187,6 +187,32 @@ test("a changed list is what a full redraw gives, and rows that did not change k
   }
 });
 
+test("a row's HTML is made once, and again for a changed row, for anything else it shows, and on another day", () => {
+  const source = readFileSync(join(import.meta.dir, "..", "src", "ui.html"), "utf8");
+  const code = [/^const same = .*$/m, /^let day = .*$/m, /^function once\([\s\S]*?^}/m].map((part) => source.match(part)![0]).join("\n");
+  const { once, setDay } = new Function(`${code}; return { once, setDay: (d) => (day = d) }`)() as { once: (make: (row: any, ...on: any[]) => string) => (row: any, ...on: any[]) => string; setDay: (d: string) => void };
+  let made = 0;
+  const html = once((row, here, to) => `${++made} ${row.body} ${here} ${to}`), row = { body: "one" }, twin = { body: "one" };
+  setDay("Fri");
+  expect(html(row, false, "")).toBe("1 one false ");
+  expect(html(row, false, "")).toBe("1 one false ");
+  expect(html({ ...row, body: "two" }, false, "")).toBe("2 two false ");
+  expect(html(twin, false, "")).toBe("3 one false ");
+  expect(html(row, true, "")).toBe("4 one true ");
+  expect(html(row, true, "Updates")).toBe("5 one true Updates");
+  setDay("Sat");
+  expect(html(row, true, "Updates")).toBe("6 one true Updates");
+  expect(html(row, true, "Updates")).toBe("6 one true Updates");
+
+  // A thread fetched again: only the messages that did not change stay the same objects.
+  const threads = new Map(), hold = new Function("threads", `${source.match(/^function hold\([\s\S]*?^}/m)![0]}; return hold`)(threads) as (id: number, msgs: unknown[]) => void;
+  const was = [{ id: 1, tags: ["ui"] }, { id: 2, kind: "question" }, { id: 3, tags: [] }], now = [{ id: 1, tags: ["ui", "bug"] }, { id: 2, kind: "update" }, { id: 3, tags: [] }, { id: 4 }];
+  hold(1, was);
+  hold(1, structuredClone(now));
+  expect(threads.get(1)).toEqual(now);
+  expect(threads.get(1).map((m: unknown) => (was as unknown[]).includes(m))).toEqual([false, false, true, false]);
+});
+
 test("writes act as the human: post, reply, resolve with a note, archive, mark seen", async () => {
   const { d, send, state } = await open();
   const human = (await state()).human;
