@@ -6,7 +6,8 @@ import { command } from "./command";
 export type Start = { promptFile: string; sessionId?: string; model?: string; effort?: string; permissionMode?: string; command?: string };
 /** `usd` is what this run cost. A harness that reports only the whole session's cost so far, across
  * resumed runs, gives `sessionUsd` instead, and the supervisor works out this run's share. */
-export type Parsed = { sessionId?: string; tokens?: number; usd?: number; sessionUsd?: number; text?: string };
+/** `context` is how many tokens the session held at the turn just reported: how big it has grown. */
+export type Parsed = { sessionId?: string; tokens?: number; usd?: number; sessionUsd?: number; context?: number; text?: string };
 
 export type Adapter = {
   /** A shell command that runs the harness to completion. The prompt is in `promptFile`. */

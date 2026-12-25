@@ -173,7 +173,7 @@ test("sleep sets the next wake, and a run that lingers after sleep is stopped", 
 
 test("an agent stays alive across runs: its session is resumed unless it asks for a fresh one", async () => {
   // Prints a session id like a harness would, and does what the message that woke it says.
-  const body = `echo "{\\"session_id\\":\\"s-$DAZZLE_RUN\\",\\"text\\":\\"resuming [$2]\\"}"
+  const body = `echo "{\\"session_id\\":\\"s-$DAZZLE_RUN\\",\\"context\\":84600,\\"text\\":\\"resuming [$2]\\"}"
 if grep -q 'please crash' "$1"; then exit 1; fi
 if grep -q 'start fresh' "$1"; then dazzle sleep --fresh "starting over" >/dev/null; else dazzle sleep "napping" >/dev/null; fi`;
   const d = await fake(body, { args: "{session_id}" });
@@ -191,12 +191,18 @@ if grep -q 'start fresh' "$1"; then dazzle sleep --fresh "starting over" >/dev/n
   expect(two.out).toContain(`resuming [s-${one.r.id}]`);
   expect(two.p).not.toContain("# Your persona"); // a resumed session gets only the wake packet
   expect(two.p).toContain("@pike again");
+  // The harness reported how big the session is, and the next wake says so.
+  expect(runs(d, "pike")[0]!.context).toBe(84600);
+  expect(two.p).toContain("- Your session holds about 85k tokens, carried from your earlier runs.");
 
   const three = await next(3, "please start fresh after this");
   expect(three.out).toContain(`resuming [s-${two.r.id}]`);
   const four = await next(4, "hello again");
   expect(four.out).toContain("resuming []");
   expect(four.p).toContain("# Your persona");
+  expect(four.p).toContain("- This run starts a new session.");
+  expect(four.p).toContain(`# Your last runs\n\nWhat you wrote when you ended them, oldest first:\n\n- Run ${one.r.id}, `);
+  expect(four.p).toContain(": starting over\n");
 
   // A crash keeps the session: the next run picks up where the crashed one was.
   const five = await next(5, "please crash");

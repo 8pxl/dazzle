@@ -67,6 +67,9 @@ const MIGRATIONS = [
   // What a message for the human is, said by its sender: question | update. Older messages keep NULL
   // and are grouped by channel. (No SQL comment here: SQLite copies an added column's text into the schema.)
   `ALTER TABLE messages ADD COLUMN for_human TEXT`,
+  // How full the run's session was at its last turn, in tokens, and the reason given when someone else
+  // asked for the agent's next run to start in a new session. (No SQL comments: SQLite keeps them in the schema.)
+  `ALTER TABLE runs ADD COLUMN context INTEGER; ALTER TABLE runs ADD COLUMN fresh_reason TEXT`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

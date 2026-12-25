@@ -3,7 +3,7 @@
 import type { Database } from "bun:sqlite";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { type Agent, getAgent, hire, retire, roster, token, workspace } from "./agents";
+import { type Agent, freshStart, getAgent, hire, retire, roster, token, workspace } from "./agents";
 import * as board from "./board";
 import { getMeta, openDb } from "./db";
 import { Fail, fail, findDir, paths, registered } from "./dir";
@@ -384,7 +384,8 @@ const COMMANDS: Record<string, Cmd> = {
       const due = a.f.in ? new Date(Date.now() + duration(a.f.in as string, "--in")) : a.f.until ? parseWhen(a.f.until as string, "--until") : null;
       const summary = (await textArg(a, 0, "the summary: dazzle sleep 'what you did and what comes next'")).trim() || fail("the summary is empty");
       c.db.transaction(() => {
-        c.db.run("UPDATE runs SET summary = ?, slept_at = ?, fresh = ? WHERE id = ?", [summary, new Date().toISOString(), a.f.fresh ? 1 : 0, run.id]);
+        // max: a fresh start the lead asked for during this run stands.
+        c.db.run("UPDATE runs SET summary = ?, slept_at = ?, fresh = max(fresh, ?) WHERE id = ?", [summary, new Date().toISOString(), a.f.fresh ? 1 : 0, run.id]);
         setTimer(c.db, name, due ? due.toISOString() : null);
         board.log(c.db, `${name} ended run ${run.id}${due ? `, waking ${fmtTime(due.toISOString())}` : ""}: ${summary}`);
       }).immediate();
@@ -588,13 +589,25 @@ const COMMANDS: Record<string, Cmd> = {
       emit({ retired: name }, `Retired ${name}.`);
     },
   },
+  fresh: {
+    usage: "dazzle fresh NAME 'WHY'",
+    about: "Lead only. Start an agent's next run in a new session, as `dazzle sleep --fresh` would. It is shown why.\nA run in progress carries on. Nothing wakes the agent: mention it with its next piece of work.",
+    async run(a) {
+      const c = writable(ctx());
+      if (!c.who.human && c.agent?.role !== "lead") fail("only the lead can clear a teammate's session. Ask with @lead, or end your own run with `dazzle sleep --fresh`.");
+      const name = (a._[0] ?? fail("missing the agent's name")).replace(/^@/, "");
+      const why = (await textArg(a, 1, "the reason: dazzle fresh NAME 'why'")).trim() || fail("the reason is empty");
+      const marked = freshStart(c.db, c.who.name, name, why);
+      emit({ agent: name, fresh: true }, marked ? `${name}'s next run starts in a new session.` : `${name} hasn't run yet, so its first run starts in a new session anyway.`);
+    },
+  },
 };
 
 const GROUPS: [string, string[]][] = [
   ["Setup and ops (the human)", ["init", "up", "down", "status", "pause", "resume", "apply", "goal", "install", "uninstall", "doctor", "export", "serve", "ls", "skill"]],
   ["The board (everyone)", ["read", "post", "reply", "claim", "resolve", "reopen", "archive", "tag", "inbox", "human", "sql", "transcript"]],
   ["For agents", ["whoami", "wait", "sleep", "guide"]],
-  ["The lead", ["hire", "retire"]],
+  ["The lead", ["hire", "retire", "fresh"]],
 ];
 
 function help(): string {

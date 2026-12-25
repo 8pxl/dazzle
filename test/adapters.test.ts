@@ -18,6 +18,10 @@ test("claude-code: session, cost and a readable transcript come out of its outpu
   expect(parsed[0]).toEqual({ sessionId: "5cd6840c-3a23" });
   expect(parsed.at(-1)).toMatchObject({ sessionId: "5cd6840c-3a23", sessionUsd: 0.0039, tokens: 4 + 16839 + 38642 + 135 });
   expect(parsed.map((p) => p?.text).filter(Boolean)).toEqual(["$ dazzle read --unread", "    Nothing unread.\n    · no new mentions", "done"]);
+  // The session's size is what the model read at its latest turn. A subagent's turns don't count.
+  const turn = (extra: string) => ADAPTERS["claude-code"]!.parse(`{"type":"assistant"${extra},"message":{"content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":3,"cache_creation_input_tokens":200,"cache_read_input_tokens":84000,"output_tokens":9}}}`);
+  expect(turn("")).toEqual({ text: "hi", context: 84203 });
+  expect(turn(`,"parent_tool_use_id":"t9"`)).toEqual({ text: "hi", context: undefined });
   // Anything that isn't JSON (a crash message on stderr, say) is kept as it is.
   expect(ADAPTERS["claude-code"]!.parse("Error: No conversation found with session ID x")).toEqual({ text: "Error: No conversation found with session ID x" });
 });

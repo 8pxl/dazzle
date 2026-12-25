@@ -9,6 +9,7 @@ export type Run = {
   id: number; agent: string; pid: number | null; harness: string; session_id: string | null;
   started_at: string; ended_at: string | null; status: string; tokens: number | null; usd: number | null;
   exit_code: number | null; summary: string | null; slept_at: string | null; fresh: number;
+  context: number | null; fresh_reason: string | null;
 };
 
 /** `target` is a run ID, or an agent's name for its latest run. `tail` keeps only the last lines of the output. */

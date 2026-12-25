@@ -1,6 +1,6 @@
 // Any CLI as a harness: `command = "mytool --prompt-file {prompt_file}"` in the formula.
 // Placeholders: {prompt_file}, {model}, {session_id} (empty unless resuming). The prompt is also on stdin.
-// If the tool prints JSON lines, the keys session_id, usd, tokens and text are understood.
+// If the tool prints JSON lines, the keys session_id, usd, tokens, context and text are understood.
 import { fail, shq } from "../dir";
 import type { Adapter } from "./index";
 
@@ -14,7 +14,7 @@ export const command: Adapter = {
     if (!line.trim()) return null;
     try {
       const e = JSON.parse(line);
-      if (e && typeof e === "object") return { sessionId: e.session_id, usd: e.usd, tokens: e.tokens, text: e.text ?? line };
+      if (e && typeof e === "object") return { sessionId: e.session_id, usd: e.usd, tokens: e.tokens, context: e.context, text: e.text ?? line };
     } catch {}
     return { text: line };
   },

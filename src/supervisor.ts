@@ -141,9 +141,11 @@ export class Supervisor {
     if (end < 0) return;
     this.offsets.set(r.id, from + end + 1);
     const parse = (ADAPTERS[r.harness] ?? ADAPTERS.command!).parse;
+    let context: number | undefined;
     for (const line of buf.subarray(0, end).toString().split("\n")) {
       const e = parse(line);
       if (!e) continue;
+      if (e.context !== undefined) context = e.context;
       if (e.sessionId) this.db.run("UPDATE runs SET session_id = ? WHERE id = ?", [e.sessionId, r.id]);
       if (e.usd !== undefined || e.tokens !== undefined) this.db.run("UPDATE runs SET usd = coalesce(?, usd), tokens = coalesce(?, tokens) WHERE id = ?", [e.usd ?? null, e.tokens ?? null, r.id]);
       // A session total, less what this agent's earlier runs in the same session were already charged.
@@ -154,6 +156,7 @@ export class Supervisor {
           [e.sessionUsd, r.id],
         );
     }
+    if (context !== undefined) this.db.run("UPDATE runs SET context = ? WHERE id = ?", [context, r.id]);
   }
 
   private reap(): void {
@@ -191,16 +194,16 @@ export class Supervisor {
   private start(a: Agent): void {
     const conf = agentConf(this.f, a);
     const adapter = ADAPTERS[conf.harness]!;
-    // Stay alive by default: resume the last session unless the agent asked for a fresh one, or the
-    // last run never got a session (a failed resume lands here, and so falls back to a fresh start).
-    const last = this.db.query("SELECT session_id, fresh, harness FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 1").get(a.name) as Pick<Run, "session_id" | "fresh" | "harness"> | null;
-    const sessionId = last && !last.fresh && last.harness === conf.harness ? (last.session_id ?? undefined) : undefined;
-
-    const { id, wakes } = this.db
+    const { id, wakes, sessionId } = this.db
       .transaction(() => {
+        // Stay alive by default: resume the last session unless the agent or the lead asked for a fresh one,
+        // or the last run never got a session (a failed resume lands here, and so falls back to a fresh start).
+        // Read under the write lock, so a lead's `dazzle fresh` can't land between this and the new run.
+        const last = this.db.query("SELECT session_id, fresh, harness FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 1").get(a.name) as Pick<Run, "session_id" | "fresh" | "harness"> | null;
+        const sessionId = last && !last.fresh && last.harness === conf.harness ? (last.session_id ?? undefined) : undefined;
         const id = Number(this.db.run("INSERT INTO runs (agent, harness, started_at) VALUES (?, ?, ?)", [a.name, conf.harness, now()]).lastInsertRowid);
         this.db.run("UPDATE wakes SET status = 'taken', run_id = ? WHERE agent = ? AND status = 'pending' AND due_at <= ?", [id, a.name, now()]);
-        return { id, wakes: this.db.query("SELECT id, reason, source_msg FROM wakes WHERE run_id = ?").all(id) as Wake[] };
+        return { id, sessionId, wakes: this.db.query("SELECT id, reason, source_msg FROM wakes WHERE run_id = ?").all(id) as Wake[] };
       })
       .immediate();
 

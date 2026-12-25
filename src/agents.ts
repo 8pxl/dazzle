@@ -103,6 +103,24 @@ export function retire(db: Database, by: string, name: string, why: string): voi
   if (pid) killGroup(pid);
 }
 
+/**
+ * Make an agent's next run start in a new session, the way `dazzle sleep --fresh` does: by marking its
+ * latest run, even one still going. False if it has never run, since its first run is new anyway.
+ */
+export function freshStart(db: Database, by: string, name: string, why: string): boolean {
+  return db
+    .transaction(() => {
+      const a = getAgent(db, name) ?? fail(`no agent named "${name}"`);
+      if (a.status === "retired") fail(`${name} is retired`);
+      const last = db.query("SELECT id FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 1").get(name) as { id: number } | null;
+      if (!last) return false;
+      db.run("UPDATE runs SET fresh = 1, fresh_reason = ? WHERE id = ?", [why, last.id]);
+      log(db, `${by} cleared ${name}'s session: its next run starts in a new one. Why: ${why}`);
+      return true;
+    })
+    .immediate();
+}
+
 /** Runs are process-group leaders, so this stops the harness and everything it started. */
 export function killGroup(pid: number, signal: NodeJS.Signals = "SIGTERM"): void {
   try {

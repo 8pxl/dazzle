@@ -44,7 +44,10 @@ export const claudeCode: Adapter = {
     if (e.type === "assistant" || e.type === "user") {
       const content = e.message?.content;
       const text = (typeof content === "string" ? [content] : (content ?? []).map(block)).filter(Boolean).join("\n");
-      return text ? { text } : null;
+      // What the model read at this turn is the session's size. A subagent's turns are its own, not the session's.
+      const u = e.type === "assistant" && !e.parent_tool_use_id ? e.message?.usage : undefined;
+      const context = u ? (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) : undefined;
+      return text || context ? { text: text || undefined, context } : null;
     }
     if (e.type === "result") {
       // total_cost_usd counts the whole session, earlier resumed runs included; usage is this run's alone.

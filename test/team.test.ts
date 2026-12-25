@@ -153,6 +153,42 @@ test("the wake packet says how long ago things happened", async () => {
   }
 });
 
+test("the lead sees how heavy each session is and can clear one; the new session is told why and given past summaries", async () => {
+  const d = await mk({ agents: ["pike", "zebroid"] });
+  const run = (agent: string, o: { session?: string; context?: number; usd?: number; summary?: string; status?: string }) =>
+    Number(
+      d.db.run("INSERT INTO runs (agent, harness, session_id, started_at, ended_at, status, context, usd, summary) VALUES (?, 'command', ?, ?, ?, ?, ?, ?, ?)", [
+        agent, o.session ?? "s1", new Date().toISOString(), o.status === "running" ? null : new Date().toISOString(), o.status ?? "ok", o.context ?? null, o.usd ?? null, o.summary ?? null,
+      ]).lastInsertRowid,
+    );
+  const promptFor = (name: string, resumed: boolean) => buildPrompt(d.db, d.dir, appliedFormula(d.db), getAgent(d.db, name)!, { runId: 999, resumed, cwd: d.root, wakes: [] });
+  const one = run("pike", { context: 40_000, usd: 0.25, summary: "Fixed the login page." });
+  const two = run("pike", { context: 84_600, usd: 0.52, summary: "Reviewed the auth change.\nBilling is next." });
+  // The agent sees its own; the lead sees each teammate's. Others see only who is running.
+  expect(promptFor("pike", true)).toMatch(new RegExp(`- Your last run: run ${two}, ended \\d+s ago, cost \\$0\\.52\\.\\n- Your session holds about 85k tokens, carried from your earlier runs\\.`));
+  // A run that reported nothing, such as a crash, leaves the session's size and the last cost as they were.
+  run("pike", { status: "crashed" });
+  expect(promptFor("pike", true)).toMatch(/- Your last run: run \d+, ended \d+s ago\.\n- Your session holds about 85k tokens/);
+  expect(promptFor("quagga", true)).toMatch(/- Teammates: pike idle since \d+s ago \(session 85k tokens, last run \$0\.52\); zebroid hasn't run yet\./);
+  expect(promptFor("zebroid", true)).toMatch(/pike idle since \d+s ago\.\n/);
+
+  // Only the lead can clear a teammate's session. A run in progress carries on, and its own sleep can't undo it.
+  expect((await dz(d, ["fresh", "pike", "Billing has nothing to do with auth."], { as: "zebroid" })).err).toContain("only the lead can clear");
+  expect((await dz(d, ["fresh", "zebroid", "a clean start"], { as: "quagga" })).out).toContain("zebroid hasn't run yet, so its first run starts in a new session anyway.");
+  const now = run("pike", { status: "running" });
+  expect((await dz(d, ["fresh", "@pike", "Billing has nothing to do with auth."], { as: "quagga" })).out).toContain("pike's next run starts in a new session.");
+  expect((await dz(d, ["sleep", "Started on billing."], { as: "pike", run: now })).code).toBe(0);
+  expect(d.db.query("SELECT fresh, fresh_reason FROM runs WHERE id = ?").get(now)).toEqual({ fresh: 1, fresh_reason: "Billing has nothing to do with auth." });
+  expect(d.db.query("SELECT body FROM messages WHERE channel = 'log' AND body LIKE 'quagga cleared%'").get()).toEqual({ body: "quagga cleared pike's session: its next run starts in a new one. Why: Billing has nothing to do with auth." });
+  expect(promptFor("quagga", true)).toMatch(/pike running for \d+s \(session 85k tokens, last run \$0\.52, next run starts a new session\)/); // until the supervisor reaps it
+
+  // The new session is told why, and is given what the agent wrote when it ended its last runs.
+  const p = promptFor("pike", false);
+  expect(p).toContain("# Why this is a new session\n\nYour session was cleared before this run, so you start without its context. The reason given: Billing has nothing to do with auth.");
+  expect(p).toMatch(new RegExp(`# Your last runs\\n\\nWhat you wrote when you ended them, oldest first:\\n\\n- Run ${one}, [^\\n]+: Fixed the login page\\.\\n- Run ${two}, [^\\n]+: Reviewed the auth change\\.\\n  Billing is next\\.\\n- Run ${now}, [^\\n]+: Started on billing\\.`));
+  expect(p).toContain("- This run starts a new session.");
+});
+
 test("hire and retire: the lead's tools, bounded by max_agents", async () => {
   const d = await mk({ toml: `[dazzle]\nhuman = "kei"\nmax_agents = 3\n[defaults]\nharness = "command"\ncommand = "true"\n` });
   writeFileSync(join(d.root, "reviewer.md"), "You review changes before they merge.\n");
