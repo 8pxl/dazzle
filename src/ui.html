@@ -341,15 +341,21 @@ function chrome(r) {
 const STATES = ["all", "open", "claimed", "resolved", "archived"];
 const inState = (t, state) => (state === "all" ? t.state !== "archived" : t.state === state);
 
-// A row of the index: one thread.
-const row = (t) => `<a class="row all sub ${t.state || ""}" href="#/t/${t.id}">
-    <span class="c-id meta muted">${pad(t.id).padStart(4, "0")}</span>
-    <span class="c-title t"><span class="entry clip">${esc(title(t.body))}</span>${t.replies ? `<span class="meta muted">${t.replies}</span>` : ""}${t.tags.length ? `<span class="meta muted clip">${t.tags.map(esc).join(" ")}</span>` : ""}</span>
-    <span class="c-chan meta muted clip">${esc(t.channel)}</span>
-    <span class="c-state meta clip">${stateText(t)}</span>
-    <span class="c-last meta muted">${when(t.last_at)}</span>
-    <span class="c-phone meta clip">${pad(t.id).padStart(4, "0")} · ${esc(t.channel)} · ${stateText(t)} · ${when(t.last_at)}</span>
+// A row in the index's columns: a number, a title, three annotations, and those on one line for phones.
+const num = (id) => pad(id).padStart(4, "0");
+const ixRow = (href, o) => `<a class="row all sub ${o.cls || ""}" href="${href}">
+    <span class="c-id meta muted">${o.no}</span>
+    <span class="c-title t">${o.title}</span>
+    <span class="c-chan meta muted clip">${o.chan}</span>
+    <span class="c-state meta clip">${o.state}</span>
+    <span class="c-last meta muted">${o.last}</span>
+    <span class="c-phone meta clip">${o.phone ?? [o.no, o.chan, o.state, o.last].join(" · ")}</span>
   </a>`;
+// A row of the index: one thread.
+const row = (t) => ixRow(`#/t/${t.id}`, {
+  cls: t.state, no: num(t.id), chan: esc(t.channel), state: stateText(t), last: when(t.last_at),
+  title: `<span class="entry clip">${esc(title(t.body))}</span>${t.replies ? `<span class="meta muted">${t.replies}</span>` : ""}${t.tags.length ? `<span class="meta muted clip">${t.tags.map(esc).join(" ")}</span>` : ""}`,
+});
 // An agent's name, linking to its page, with what it is.
 const agentName = (a) => `<a class="entry clip" href="#/a/${encodeURIComponent(a.name)}">${esc(a.name)} <span class="meta muted">${esc(a.kind)}</span></a>`;
 
@@ -398,16 +404,11 @@ const searchKey = (r) => indexHref(r).replace(/^#\/\?/, "");
 const marked = (s) => esc(s).replace(/\u0001/g, "<mark>").replace(/\u0002/g, "</mark>");
 function hits(f) {
   if (f.error) return `<p class="empty all">${esc(f.error)}</p>`;
-  const id = (m) => pad(m.id).padStart(4, "0");
   const more = f.more ? `<p class="empty all meta">${plural(f.more, "more match", "more matches")} not shown. Narrow the search.</p>` : "";
-  return f.msgs.length ? f.msgs.map((m) => `<a class="row all sub ${m.state || ""}" href="#/t/${m.thread_id}?m=${m.id}">
-      <span class="c-id meta muted">${id(m)}</span>
-      <span class="c-title t"><span class="entry hit">${marked(m.snippet)}</span><span class="meta muted">${esc(m.author)}</span></span>
-      <span class="c-chan meta muted clip">${esc(m.channel)}</span>
-      <span class="c-state meta clip">${stateText(m)}</span>
-      <span class="c-last meta muted">${when(m.created_at)}</span>
-      <span class="c-phone meta clip">${id(m)} · ${esc(m.channel)} · ${stateText(m)} · ${when(m.created_at)}</span>
-    </a>`).join("") + more : '<p class="empty all">No matches. Every word must appear; OR between two words accepts either.</p>';
+  return f.msgs.length ? f.msgs.map((m) => ixRow(`#/t/${m.thread_id}?m=${m.id}`, {
+      cls: m.state, no: num(m.id), chan: esc(m.channel), state: stateText(m), last: when(m.created_at),
+      title: `<span class="entry hit">${marked(m.snippet)}</span><span class="meta muted">${esc(m.author)}</span>`,
+    })).join("") + more : '<p class="empty all">No matches. Every word must appear; OR between two words accepts either.</p>';
 }
 async function fetchSearch(key) {
   const rev = S.rev;
@@ -438,14 +439,11 @@ function inboxFrame() {
 function inboxFill() {
   for (const m of S.inbox) if (m.new) freshInbox.add(m.id); // arrived while looking
   const questions = S.inbox.filter((m) => !m.update).reverse(), updates = S.inbox.filter((m) => m.update).reverse();
-  const rows = (list) => list.map((m) => `<a class="row all sub" href="#/t/${m.thread_id}?m=${m.id}">
-      <span class="c-id meta muted">${pad(m.id).padStart(4, "0")}</span>
-      <span class="c-title t"><span class="entry clip">${esc(title(m.body))}</span>${freshInbox.has(m.id) ? '<span class="meta">New</span>' : ""}</span>
-      <span class="c-chan meta muted clip">${esc(m.channel)}</span>
-      <span class="c-state meta clip">${esc(m.author)}</span>
-      <span class="c-last meta muted">${when(m.created_at)}</span>
-      <span class="c-phone meta clip">${pad(m.id).padStart(4, "0")} · ${esc(m.author)} · ${esc(m.channel)} · ${when(m.created_at)}</span>
-    </a>`).join("");
+  const rows = (list) => list.map((m) => ixRow(`#/t/${m.thread_id}?m=${m.id}`, {
+      no: num(m.id), chan: esc(m.channel), state: esc(m.author), last: when(m.created_at),
+      title: `<span class="entry clip">${esc(title(m.body))}</span>${freshInbox.has(m.id) ? '<span class="meta">New</span>' : ""}`,
+      phone: `${num(m.id)} · ${esc(m.author)} · ${esc(m.channel)} · ${when(m.created_at)}`,
+    })).join("");
   const fresh = questions.filter((m) => freshInbox.has(m.id)).length;
   fill("inbox-count", questions.length ? `${plural(questions.length, "question")}${fresh ? `, ${fresh} new` : ""}` : "");
   fill("rows", questions.length ? rows(questions) : '<p class="empty all">Nothing is waiting on you. When the team needs a decision or something only you can do, it appears here until its thread is resolved or archived.</p>', "start");
@@ -535,28 +533,21 @@ function agentFill(r, d) {
   fill("agent-what", a ? `${esc(a.model)} · ${doing(a)}` : "Retired");
   fill("agent-role", a ? `<div class="row all sub"><span class="c-when meta muted">Role</span><span class="c-what">${esc(a.kind)}${a.about ? `<span class="muted"> · ${esc(a.about)}</span>` : ""}</span></div>
     <div class="row all sub"><span class="c-when meta muted">Working on</span><span class="c-what">${working(a)}</span></div>` : "");
-  const woke = d.woke.map((w) => `<a class="row all sub" href="${w.msg ? `#/t/${w.msg.thread_id}?m=${w.msg.id}` : "#/log"}">
-      <span class="c-id meta muted">${w.msg ? pad(w.msg.id).padStart(4, "0") : ""}</span>
-      <span class="c-title t"><span class="entry clip">${w.msg ? esc(title(w.msg.body)) : esc(w.reason)}</span>${w.msg ? `<span class="meta muted">${esc(w.msg.author)}</span>` : ""}</span>
-      <span class="c-chan meta muted clip">${w.msg ? esc(w.msg.channel) : ""}</span>
-      <span class="c-state meta clip">${esc(w.reason)}</span>
-      <span class="c-last meta muted">${w.msg ? when(w.msg.created_at) : ""}</span>
-      <span class="c-phone meta clip">${esc(w.reason)}${w.msg ? ` · ${esc(w.msg.author)} · ${esc(w.msg.channel)}` : ""}</span>
-    </a>`).join("");
+  const woke = d.woke.map(({ msg: m, reason }) => ixRow(m ? `#/t/${m.thread_id}?m=${m.id}` : "#/log", {
+      no: m ? num(m.id) : "", chan: m ? esc(m.channel) : "", state: esc(reason), last: m ? when(m.created_at) : "",
+      title: m ? `<span class="entry clip">${esc(title(m.body))}</span><span class="meta muted">${esc(m.author)}</span>` : `<span class="entry clip">${esc(reason)}</span>`,
+      phone: `${esc(reason)}${m ? ` · ${esc(m.author)} · ${esc(m.channel)}` : ""}`,
+    })).join("");
   fill("agent-now", d.live
     ? `<p class="note meta"><a class="link" href="#/r/${d.live.run.id}">Run ${d.live.run.id}</a> · started ${when(d.live.run.started_at)} · running ${took(d.live.run)}</p>
        ${woke ? `<p class="note meta muted">Woken by</p>${woke}` : ""}
        <p class="note meta muted">Newest output, updating while it runs</p>${output(d.live)}`
     : `<p class="empty all">${a ? `${doing(a)}. ${a.last_summary ? `Last: ${esc(a.last_summary)}` : ""}` : "Retired."}</p>`);
   fill("agent-holds", d.holds.length ? d.holds.map(row).join("") : '<p class="empty all">No threads claimed.</p>');
-  fill("agent-runs", d.runs.length ? d.runs.map((u) => `<a class="row all sub" href="#/r/${u.id}">
-      <span class="c-id meta muted">${pad(u.id).padStart(4, "0")}</span>
-      <span class="c-title t"><span class="entry clip">${u.summary ? esc(u.summary) : '<span class="faint">No summary</span>'}</span></span>
-      <span class="c-chan meta muted clip">${esc(u.status)}</span>
-      <span class="c-state meta clip">${took(u)}${u.usd != null ? ` · ${money(u.usd)}` : ""}</span>
-      <span class="c-last meta muted">${when(u.started_at)}</span>
-      <span class="c-phone meta clip">${pad(u.id).padStart(4, "0")} · ${esc(u.status)} · ${took(u)}${u.usd != null ? ` · ${money(u.usd)}` : ""} · ${when(u.started_at)}</span>
-    </a>`).join("") : '<p class="empty all">No runs yet.</p>');
+  fill("agent-runs", d.runs.length ? d.runs.map((u) => ixRow(`#/r/${u.id}`, {
+      no: num(u.id), chan: esc(u.status), state: `${took(u)}${u.usd != null ? ` · ${money(u.usd)}` : ""}`, last: when(u.started_at),
+      title: `<span class="entry clip">${u.summary ? esc(u.summary) : '<span class="faint">No summary</span>'}</span>`,
+    })).join("") : '<p class="empty all">No runs yet.</p>');
   fill("agent-persona", d.persona ? prose(d.persona, true) : '<p class="muted">No persona file.</p>');
 }
 
