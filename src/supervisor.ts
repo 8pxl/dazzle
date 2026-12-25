@@ -167,6 +167,7 @@ export class Supervisor {
         if (!r.slept_at || Date.now() - Date.parse(r.slept_at) < GRACE_MS) continue;
         killGroup(r.pid); // it said goodbye a while ago and is still here
       }
+      this.ingest(r); // what it wrote between the first read and its exit, such as its cost
       const code = existsSync(exitFile) ? Number(readFileSync(exitFile, "utf8")) : null;
       this.offsets.delete(r.id);
       // A run that said goodbye with `dazzle sleep` ended well however its process exited.
