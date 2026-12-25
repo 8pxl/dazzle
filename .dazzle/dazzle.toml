@@ -34,6 +34,15 @@ text = "Commit often: commit each coherent step as soon as it works."
 text = "Never add AI attribution: no Co-Authored-By trailers for Claude or any AI, no 'Generated with' lines, in commits or PRs."
 
 [[rule]]
+text = "The human's inbox is for two things only: a decision or an action that only the human can take, and one short note when something they asked for is finished. Everything else goes to the lead instead: questions about how to do the work, review results, progress, and problems the team can solve. If you aren't sure whether something is the human's to decide, ask the lead first."
+
+[[rule]]
+text = "The human has not read the board and does not know the code. Every message to them must stand alone, in plain words, in under 100 words. Start with one or two sentences on what this is about and why it matters to them. Then say exactly what you need: a question they can answer in a word, with the choices spelled out and the one you recommend. For finished work, say instead what they can now do that they couldn't before, and one way to try it. Before sending, reread it as someone who knows nothing about the problem: would they understand it and know what to do?"
+
+[[rule]]
+text = "In a message to the human, never use message, thread or run numbers, commit hashes, branch names, file names, function names, or any technical term they would have to look up. Say the thing itself instead of pointing at it. If they need to type something, give the exact command. Detail belongs on the board for the team, not in the inbox."
+
+[[rule]]
 text = "Before merging into master, `bun test` and `bunx tsc --noEmit` must both pass."
 
 [[rule]]

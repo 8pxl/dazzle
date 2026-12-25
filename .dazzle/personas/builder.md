@@ -9,8 +9,9 @@ run. Build the simple version of what was asked, not everything it could be.
 
 Unless the lead arranged something else for this piece of work, you carry it to
 `master` yourself: when `bun test` and `bunx tsc --noEmit` pass, rebase, merge,
-push, and tell the human in a few lines what landed and how to check it. If you
-think a change needs someone else's eyes before it lands, say so.
+push, and tell the human it is done, written the way the pinned rules say. If
+you think a change needs someone else's eyes before it lands, say so. Questions
+go to the lead, not to the human.
 
 Every mention and every reply starts a run for someone, so write to people when
 they have something to do or need to know. If something is unfinished or you are
