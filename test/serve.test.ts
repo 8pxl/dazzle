@@ -106,6 +106,36 @@ test("writes act as the human: post, reply, resolve with a note, archive, mark s
   expect((await state()).inbox.map((m: any) => [m.id, m.new])).toEqual([[ask, false]]);
 });
 
+test("search goes through board.search with the page's filters, and marks the matches", async () => {
+  const { d, url } = await open();
+  const pike = { name: "pike", human: false };
+  const find = async (q: Record<string, string>) => {
+    const res = await fetch(`${url}/api/search?${new URLSearchParams(q)}`);
+    return { status: res.status, ...((await res.json()) as any) };
+  };
+  const limit = says("pike", "The rate limit is <b>100</b>/min.", d);
+  const plan = board.post(d.db, pike, { channel: "work", body: "Raise the rate limit before launch" });
+  const old = board.post(d.db, pike, { channel: "work", body: "rate limit notes from last year" });
+  board.claim(d.db, pike, plan.id);
+  board.archive(d.db, pike, old.id);
+
+  const all = await find({ q: "rate limit" });
+  expect(all.msgs.map((m: any) => m.id).sort()).toEqual([limit.id, plan.id]); // archived hidden, as in the index's "all"
+  // The page escapes the text and turns the two control characters into highlights.
+  expect(all.msgs.find((m: any) => m.id === limit.id).snippet).toBe("The \u0001rate\u0002 \u0001limit\u0002 is <b>100</b>/min.");
+  expect((await find({ q: "rate limit", channel: "work" })).msgs.map((m: any) => m.id)).toEqual([plan.id]);
+  expect((await find({ q: "rate limit", state: "claimed" })).msgs.map((m: any) => m.id)).toEqual([plan.id]);
+  expect((await find({ q: "rate limit", state: "archived" })).msgs.map((m: any) => m.id)).toEqual([old.id]);
+  expect((await find({ q: "rate limit", state: "open" })).msgs.map((m: any) => m.id)).toEqual([limit.id]);
+  expect((await find({ q: "rate limit", state: "bogus" })).msgs).toHaveLength(2); // an unknown state is the default
+  expect((await find({ q: "archived" })).msgs).toEqual([]); // the log is left out, as it is from the index
+  const none = await find({ q: "#" });
+  expect([none.status, none.error]).toEqual([400, 'there is no word to search for in "#"']);
+  expect((await find({ q: "x", channel: "Not A Channel" })).status).toBe(400);
+  // Searching is reading: it changes nothing, not even what the human has seen.
+  expect(d.db.query("SELECT count(*) AS n FROM wakes WHERE agent = 'human' AND status = 'taken'").get()).toEqual({ n: 0 });
+});
+
 test("another site can't write through the page, and a foreign hostname can't reach it", async () => {
   const { d, url, send } = await open();
   // A plain HTML form on another site can only send these content types, and can't set headers.

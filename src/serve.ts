@@ -60,6 +60,16 @@ function state(db: Database, dir: string, rev = revision(db, dir)) {
 
 const thread = (db: Database, id: number) => board.read(db, { name: "", human: true }, { thread: id, limit: 5000 }).msgs;
 
+// The page's own thread filters: every state but archived, or one state. Like the index, it lists
+// threads, so log entries (which repeat thread titles) are left out.
+const STATES = new Set(["open", "claimed", "resolved", "archived"]);
+/** Matches marked with \u0001 and \u0002, which the page escapes around and turns into highlights. */
+function search(db: Database, q: URLSearchParams) {
+  const state = q.get("state") ?? "";
+  const f: board.Filter = { channel: q.get("channel") || undefined, state: STATES.has(state) ? (state as board.Filter["state"]) : "any", limit: 100 };
+  return board.search(db, { name: appliedFormula(db).human, human: true }, q.get("q") ?? "", f, ["\u0001", "\u0002"]);
+}
+
 export function serve(dir: string, o: { port: number; host: string }) {
   const db = openDb(paths(dir).db);
   const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
@@ -87,6 +97,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
           }
           const m = url.pathname.match(/^\/api\/thread\/(\d+)$/);
           if (m) return json(thread(db, Number(m[1])));
+          if (url.pathname === "/api/search") return json(search(db, url.searchParams));
           return new Response("not found", { status: 404 });
         }
         if (req.method !== "POST") return new Response("method not allowed", { status: 405 });

@@ -219,7 +219,8 @@ export type Filter = {
   from?: string;
   since?: string; // ISO
   // read: list the threads in this state rather than messages. search: only matches in such threads.
-  state?: "open" | "mine" | "resolved" | "any";
+  // "any" is every thread, which leaves out log entries.
+  state?: "open" | "claimed" | "mine" | "resolved" | "archived" | "any";
   all?: boolean; // include archived threads
   limit?: number;
 };
@@ -231,13 +232,13 @@ function conditions(db: Database, who: Who, f: Filter, searching: boolean): { wh
   if (f.channel) and("m.channel = ?", cleanChannel(f.channel));
   else if (f.thread === undefined && !searching) and("m.channel != 'log'");
   if (f.thread !== undefined) and("m.thread_id = ?", getMsg(db, f.thread).thread_id);
-  else if (!f.all) and("r.state IS NOT 'archived'");
+  else if (!f.all && f.state !== "archived") and("r.state IS NOT 'archived'");
   if (f.unread) and("m.author != ? AND m.id > coalesce((SELECT last_id FROM cursors c WHERE c.agent = ? AND c.channel = m.channel), 0)", who.name, key(who));
   if (f.from) and("m.author = ?", f.from.replace(/^@/, "").toLowerCase());
   if (f.since) and("m.created_at >= ?", f.since);
   if (f.state && !searching) and("m.id = m.thread_id");
-  if (f.state === "open") and("r.state = 'open'");
-  if (f.state === "resolved") and("r.state = 'resolved'");
+  if (f.state && f.state !== "mine" && f.state !== "any") and("r.state = ?", f.state);
+  if (f.state === "any") and("r.state IS NOT NULL"); // a thread, in whatever state: not a log entry
   if (f.state === "mine") and("r.state = 'claimed' AND r.claimed_by = ?", who.name);
   return { where, args };
 }
