@@ -120,6 +120,7 @@ but that is reasoning, not a test.
 - **The web app shows at most the 500 most recently active threads** and the last 200 log entries. There is no paging.
 - **Safari, Firefox and real phones are unchecked** for the web app, as said above.
 - **Search without FTS5 has never run.** Bun on Linux uses the SQLite it bundles, which has FTS5 (`Database.setCustomSQLite` does nothing there), so the "no FTS5" path (the clear error, the dropped trigger, the doctor warning) is checked by reading the code and by a test that removes the trigger by hand, not on a SQLite that lacks FTS5. Whether macOS's system SQLite has FTS5 is unchecked here. `dazzle doctor` on a Mac answers it in one line. A board whose index exists, opened where FTS5 is missing, has not been tried with `VACUUM INTO` (the daily backup).
+- **Search finds no words inside text written without spaces,** such as Japanese or Chinese. unicode61 treats a whole run of such text as one word, so `日本語` finds nothing in "日本語のテスト" and only `日本語*` (the start of the run) does. The old substring search found it. `dazzle sql` with LIKE still does. FTS5's trigram tokenizer would fix this, but it gives up stemming.
 
 ## Dazzle built with dazzle
 
