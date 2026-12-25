@@ -13,6 +13,7 @@ model = "claude-opus-5-5"   # every agent; set model or effort under [lead] or a
 effort = "high"
 permission_mode = "bypassPermissions"
 workspace = "worktree"      # each agent gets its own git worktree and branch
+push_messages = true        # what the human and the lead write reaches a working agent between its steps
 
 [lead]
 persona = "personas/lead.md"
