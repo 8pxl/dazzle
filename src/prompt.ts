@@ -16,7 +16,7 @@ export type Wake = { id: number; reason: string; source_msg: number | null };
 const rules = (f: Formula) => (f.rules.length ? f.rules.map((r) => `- ${r}`).join("\n") : "(none)");
 const goal = (db: Database) => getMeta(db, "goal") || "(The human hasn't written a goal yet.)";
 
-type Prev = { id: number; status: string; started_at: string; fresh_reason: string | null };
+type Prev = { id: number; status: string; started_at: string; ended_at: string | null; usd: number | null; context: number | null; fresh_reason: string | null };
 const PAST = 5; // the run summaries a new session is given
 
 function preamble(db: Database, dir: string, f: Formula, a: Agent, cwd: string, prev: Prev | null): string {
@@ -52,16 +52,18 @@ function why(db: Database, f: Formula, w: Wake): string {
   return `a system notice in ${m.channel} (#${m.id})`;
 }
 
-/** An agent's latest run before `before`: how full its session is, the last cost a run of its reported, and whether its next run starts fresh. */
-function weight(db: Database, agent: string, before = Number.MAX_SAFE_INTEGER) {
+// How full a run's session is: the last size reported by any run of that session.
+const CONTEXT = "(SELECT s.context FROM runs s WHERE s.agent = r.agent AND s.session_id = r.session_id AND s.context IS NOT NULL ORDER BY s.id DESC LIMIT 1) AS context";
+
+/** An agent's latest run: how full its session is, the last cost a run of its reported, and whether its next run starts fresh. */
+function weight(db: Database, agent: string) {
   return db
     .query(
-      `SELECT r.fresh,
-         (SELECT s.context FROM runs s WHERE s.agent = r.agent AND s.session_id = r.session_id AND s.context IS NOT NULL ORDER BY s.id DESC LIMIT 1) AS context,
+      `SELECT r.fresh, ${CONTEXT},
          (SELECT u.usd FROM runs u WHERE u.agent = r.agent AND u.id <= r.id AND u.usd IS NOT NULL ORDER BY u.id DESC LIMIT 1) AS usd
-       FROM runs r WHERE r.agent = ? AND r.id < ? ORDER BY r.id DESC LIMIT 1`,
+       FROM runs r WHERE r.agent = ? ORDER BY r.id DESC LIMIT 1`,
     )
-    .get(agent, before) as { fresh: number; context: number | null; usd: number | null } | null;
+    .get(agent) as { fresh: number; context: number | null; usd: number | null } | null;
 }
 const tokens = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 const usd = (n: number) => `$${n.toFixed(2)}`;
@@ -70,7 +72,7 @@ const THREADS = 6; // the open and claimed threads listed, most recently active 
 const NOT_WORK = ["updates", "rules"]; // threads there are notes, not work someone still has to do
 
 /** How long ago things happened, since an agent can't see time pass. Facts only. */
-function situation(db: Database, f: Formula, a: Agent, runId: number, ids: number[], resumed: boolean): string {
+function situation(db: Database, f: Formula, a: Agent, last: Prev | null, ids: number[], resumed: boolean): string {
   const t = Date.now(), ago = (iso: string) => `${fmtDuration(Math.max(0, t - Date.parse(iso)))} ago`;
   const clip = (s: string) => {
     const line = s.trim().split("\n")[0]!;
@@ -78,12 +80,10 @@ function situation(db: Database, f: Formula, a: Agent, runId: number, ids: numbe
   };
   const lines = ["# How things stand"];
   if (ids.length) lines.push(`- What woke you: ${ids.map((id) => `#${id} was written ${ago(getMsg(db, id).created_at)}`).join(", ")}.`);
-  const last = db.query("SELECT id, started_at, ended_at, usd FROM runs WHERE agent = ? AND id < ? ORDER BY id DESC LIMIT 1").get(a.name, runId) as { id: number; started_at: string; ended_at: string | null; usd: number | null } | null;
-  const w = last && weight(db, a.name, runId);
   const cost = last?.usd != null ? `, cost ${usd(last.usd)}` : "";
   lines.push(last ? `- Your last run: run ${last.id}, ${last.ended_at ? `ended ${ago(last.ended_at)}` : `started ${ago(last.started_at)}`}${cost}.` : "- This is your first run.");
   if (last && !resumed) lines.push("- This run starts a new session.");
-  else if (w?.context != null) lines.push(`- Your session holds about ${tokens(w.context)} tokens, carried from your earlier runs.`);
+  else if (last?.context != null) lines.push(`- Your session holds about ${tokens(last.context)} tokens, carried from your earlier runs.`);
 
   type T = { id: number; body: string; state: string; claimed_by: string | null; created_at: string; last: string };
   const threads = db
@@ -140,14 +140,14 @@ function packet(db: Database, f: Formula, a: Agent, runId: number, wakes: Wake[]
     prev?.status === "crashed" ? `Your previous run (${prev.id}) crashed or was killed before it ended. Check what it left unfinished.` : "",
     `Why you woke:\n${[...new Set(wakes.map((w) => `- ${why(db, f, w)}`))].join("\n") || "- no recorded reason"}`,
     ids.length ? `Messages waiting for you:\n\n${ids.map((id) => fmtMsg(getMsg(db, id))).join("\n")}` : "",
-    situation(db, f, a, runId, ids, resumed),
+    situation(db, f, a, prev, ids, resumed),
     "When you're done for now, end your run with `dazzle sleep 'summary'`.",
   ];
   return lines.filter(Boolean).join("\n\n");
 }
 
 export function buildPrompt(db: Database, dir: string, f: Formula, a: Agent, o: { runId: number; resumed: boolean; cwd: string; wakes: Wake[] }): string {
-  const prev = db.query("SELECT id, status, started_at, fresh_reason FROM runs WHERE agent = ? AND id < ? ORDER BY id DESC LIMIT 1").get(a.name, o.runId) as Prev | null;
+  const prev = db.query(`SELECT r.id, r.status, r.started_at, r.ended_at, r.usd, r.fresh_reason, ${CONTEXT} FROM runs r WHERE r.agent = ? AND r.id < ? ORDER BY r.id DESC LIMIT 1`).get(a.name, o.runId) as Prev | null;
   const parts: string[] = [];
   if (!o.resumed) parts.push(preamble(db, dir, f, a, o.cwd, prev), "---");
   else if (prev) {
