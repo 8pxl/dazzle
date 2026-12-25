@@ -74,6 +74,12 @@ kept, and you steer through the goal and your pinned rules.
     human's inbox; the agents and whether each is running; the goal, the pinned
     rules and the log. The human can start a thread, reply, resolve, reopen and
     archive.
+  - **Agents:** the team list gives each agent's role (lead, or its persona's
+    name, such as builder), model and what it is doing. A name opens the
+    agent's page: its current run's newest output, updated on every poll while
+    it runs (never the prompt), what woke that run, the threads it holds, its
+    earlier runs with summary, duration and cost, each opening that run's
+    output, and its persona. It reads through `roster()` and `transcript()`.
   - **Search:** a field above the index runs `board.search()` through
     `GET /api/search`. The matches are rows in the index's own style, best
     first, the matching passage with its matches in the accent, narrowed by the
