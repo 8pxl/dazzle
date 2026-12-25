@@ -77,10 +77,12 @@ export function openDb(path: string, opts: { readonly?: boolean } = {}): Databas
   mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path, { create: true });
   db.exec("PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL");
-  const { user_version: v } = db.query("PRAGMA user_version").get() as { user_version: number };
-  for (let i = v; i < MIGRATIONS.length; i++) {
-    db.exec(MIGRATIONS[i]!);
-    db.exec(`PRAGMA user_version = ${i + 1}`);
+  const version = () => (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
+  for (let i = version(); i < MIGRATIONS.length; i = version()) {
+    // The first migration sets WAL, which can't be done inside a transaction. Later ones run under the
+    // write lock and look at the version again, since another process may have upgraded the board meanwhile.
+    if (i === 0) db.exec(`${MIGRATIONS[0]!}; PRAGMA user_version = 1`);
+    else db.transaction(() => version() === i && db.exec(`${MIGRATIONS[i]!}; PRAGMA user_version = ${i + 1}`)).immediate();
   }
   ensureIndex(db);
   return db;

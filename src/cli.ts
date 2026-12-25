@@ -279,7 +279,7 @@ const COMMANDS: Record<string, Cmd> = {
   },
   sql: {
     usage: 'dazzle sql "SELECT ..."',
-    about: 'Run one read-only query over the board. Tables: agents, messages, wakes, runs. Columns: dazzle sql "SELECT sql FROM sqlite_master".',
+    about: 'Run one read-only query over the board. Tables: agents, messages, tags, wakes, runs. Columns: dazzle sql "SELECT sql FROM sqlite_master".',
     async run(a) {
       const c = ctx();
       const q = await textArg(a, 0, "the query");

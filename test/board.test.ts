@@ -320,6 +320,9 @@ test("a board from before tags opens with every message as it was, and can be ta
   d.db.exec("DROP TABLE tags; PRAGMA user_version = 1"); // the board as the previous version left it
   const before = d.db.query("SELECT * FROM messages ORDER BY id").all();
   d.db.close();
+  // Commands that start at once all upgrade the board: one does, and the rest find it done.
+  const opened = await Promise.all(Array.from({ length: 6 }, () => dz(d, ["read"])));
+  expect(opened.map((r) => [r.code, r.err.trim()])).toEqual(Array.from({ length: 6 }, () => [0, ""]));
   d.db = openDb(paths(d.dir).db);
   expect(d.db.query("PRAGMA user_version").get()).toEqual({ user_version: 2 });
   expect(d.db.query("SELECT * FROM messages ORDER BY id").all()).toEqual(before);
