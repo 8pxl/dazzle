@@ -204,6 +204,9 @@ code{line-height:1}
 .hit{min-width:0;overflow-wrap:anywhere}
 mark{background:none;color:var(--accent)}
 [data-theme='light'] mark{color:inherit;text-decoration:underline 2px var(--accent);text-underline-offset:3px}
+/* Agents and runs: a run's output is set like code in a message. */
+.out{grid-column:1 / -1;font-family:var(--mono);font-size:0.75rem;line-height:1.125rem;letter-spacing:0;white-space:pre-wrap;overflow-wrap:anywhere;padding:0.5rem 0 0.5rem 0.75rem;border-left:1px solid var(--line-strong)}
+.note{grid-column:1 / -1;padding-block:0.5rem}
 [hidden]{display:none !important}
 </style>
 </head>
@@ -281,6 +284,8 @@ function route() {
   const q = new URLSearchParams(query || ""), seg = path.split("/");
   if (seg[0] === "t" || seg[0] === "m") return { view: seg[0] === "t" ? "thread" : "message", id: Number(seg[1]), m: Number(q.get("m")) || 0 };
   if (["inbox", "team", "log"].includes(seg[0])) return { view: seg[0] };
+  if (seg[0] === "a") return { view: "agent", name: decodeURIComponent(seg[1] || "") };
+  if (seg[0] === "r") return { view: "run", id: Number(seg[1]) };
   return { view: "index", state: q.get("state") || "all", channel: q.get("channel") || "", q: q.get("q") || "" };
 }
 const indexHref = (state, channel, search) => {
@@ -307,7 +312,7 @@ function fill(id, html, grows) {
 // ---- header and footer ----
 function chrome(r) {
   const fresh = S.inbox.filter((m) => m.new).length;
-  const at = r.view === "thread" || r.view === "message" ? "index" : r.view;
+  const at = r.view === "thread" || r.view === "message" ? "index" : r.view === "agent" || r.view === "run" ? "team" : r.view;
   const item = (view, label, extra = "") => `<a class="opt${at === view ? " on" : ""}" href="#/${view === "index" ? "" : view}">${label}</a>${extra}`;
   fill("name", esc(S.dazzle));
   fill("nav", [item("index", "Index"), `<span>${item("inbox", "Inbox")}${fresh ? `<sup class="accent">${fresh}</sup>` : ""}</span>`, item("team", "Team"), item("log", "Log")].join(""));
@@ -323,6 +328,18 @@ function chrome(r) {
 // ---- index ----
 const STATES = ["all", "open", "claimed", "resolved", "archived"];
 const inState = (t, state) => (state === "all" ? t.state !== "archived" : t.state === state);
+
+// A row of the index: one thread.
+const row = (t) => `<a class="row all sub ${t.state || ""}" href="#/t/${t.id}">
+    <span class="c-id meta muted">${pad(t.id).padStart(4, "0")}</span>
+    <span class="c-title t"><span class="entry clip">${esc(title(t.body))}</span>${t.replies ? `<span class="meta muted">${t.replies}</span>` : ""}</span>
+    <span class="c-chan meta muted clip">${esc(t.channel)}</span>
+    <span class="c-state meta clip">${stateText(t)}</span>
+    <span class="c-last meta muted">${when(t.last_at)}</span>
+    <span class="c-phone meta clip">${pad(t.id).padStart(4, "0")} · ${esc(t.channel)} · ${stateText(t)} · ${when(t.last_at)}</span>
+  </a>`;
+// An agent's name, linking to its page, with what it is.
+const agentName = (a) => `<a class="entry clip" href="#/a/${encodeURIComponent(a.name)}">${esc(a.name)} <span class="meta muted">${esc(a.kind)}</span></a>`;
 
 function indexFrame(r) {
   return `<div class="grid">
@@ -352,20 +369,12 @@ function indexFill(r) {
   fill("states", STATES.map((s) => `<a class="opt${r.state === s ? " on" : ""}" href="${indexHref(s, r.channel, r.q)}">${s}${count(s)}</a>`).join(""));
   fill("chans", [""].concat(channels).map((c) => `<a class="opt${r.channel === c ? " on" : ""}" href="${indexHref(r.state, c, r.q)}">${c ? esc(c) : "Every channel"}</a>`).join(""));
   fill("channels", channels.map((c) => `<option value="${esc(c)}">`).join(""));
-  const row = (t) => `<a class="row all sub ${t.state || ""}" href="#/t/${t.id}">
-      <span class="c-id meta muted">${pad(t.id).padStart(4, "0")}</span>
-      <span class="c-title t"><span class="entry clip">${esc(title(t.body))}</span>${t.replies ? `<span class="meta muted">${t.replies}</span>` : ""}</span>
-      <span class="c-chan meta muted clip">${esc(t.channel)}</span>
-      <span class="c-state meta clip">${stateText(t)}</span>
-      <span class="c-last meta muted">${when(t.last_at)}</span>
-      <span class="c-phone meta clip">${pad(t.id).padStart(4, "0")} · ${esc(t.channel)} · ${stateText(t)} · ${when(t.last_at)}</span>
-    </a>`;
   if (r.q) fill("rows", hits(found), "start");
   else fill("rows", shown.length ? shown.map(row).join("") : `<p class="empty all">${S.threads.length ? "Nothing here with these filters." : "The board is empty. Start a thread above, or run <code>dazzle post</code>."}</p>`, "start");
   const running = S.agents.filter((a) => a.run).length;
   fill("glance", `${plural(S.agents.length, "agent")}, ${running} running${S.supervisor ? "" : " · supervisor down"}${S.paused ? " · paused" : ""}`);
   fill("rail-count", `${S.agents.length} of ${S.max_agents}`);
-  fill("rail-rows", S.agents.map((a) => `<a class="row" href="#/team"><span class="entry clip">${esc(a.name)}${a.role === "lead" ? ' <span class="meta muted">Lead</span>' : ""}</span><span class="meta${a.run ? "" : " muted"}">${doing(a)}</span></a>`).join("") +
+  fill("rail-rows", S.agents.map((a) => `<div class="row">${agentName(a)}<span class="meta${a.run ? "" : " muted"}">${doing(a)}</span></div>`).join("") +
     `<p class="meta muted" style="padding-top:0.75rem">${S.paused ? "Paused" : S.supervisor ? "Supervisor up" : "Supervisor down"}${S.spent_today ? ` · ${money(S.spent_today)} today` : ""}</p>`);
 }
 
@@ -439,7 +448,7 @@ function teamFrame() {
 function teamFill() {
   fill("team-count", `${S.agents.length} of ${S.max_agents}${S.usd_per_day ? ` · ${money(S.spent_today)} of ${money(S.usd_per_day)} today` : S.spent_today ? ` · ${money(S.spent_today)} today` : ""}`);
   fill("rows", S.agents.map((a) => `<div class="row all sub">
-      <span class="c-name entry clip">${esc(a.name)}${a.role === "lead" ? ' <span class="meta muted">Lead</span>' : ""}</span>
+      <span class="c-name clip">${agentName(a)} <span class="meta faint">${esc(a.model)}</span></span>
       <span class="c-doing meta${a.run ? "" : " muted"}">${doing(a)}</span>
       <span class="c-runs meta muted right">${a.runs}</span>
       <span class="c-spend meta muted right">${money(a.usd)}</span>
@@ -447,6 +456,89 @@ function teamFill() {
     </div>`).join(""));
   fill("goal", S.goal ? prose(S.goal) : '<p class="muted">No goal yet. The first <code>dazzle up</code> records GOAL.md as the goal.</p>');
   fill("rules", S.rules.length ? S.rules.map((rule, i) => `<div class="row all sub"><span class="c-when meta muted">${pad(i + 1)}</span><span class="c-what">${esc(rule)}</span></div>`).join("") : '<p class="empty all">None. Add [[rule]] entries to dazzle.toml, then run <code>dazzle apply</code>.</p>');
+}
+
+// ---- an agent, and one run ----
+const pages = new Map(); // API path -> { at, rev, data }, for the agent and run views
+const pageOf = (r) => (r.view === "agent" ? `/api/agent/${encodeURIComponent(r.name)}` : `/api/run/${r.id}`);
+const running = (r, d) => (r.view === "agent" ? !!d.live : d.run && d.run.status === "running");
+let fetching = "";
+async function fetchPage(path) {
+  if (fetching === path) return;
+  fetching = path;
+  const rev = S.rev;
+  let data;
+  try {
+    const res = await fetch(path);
+    data = await res.json();
+    if (!res.ok) data = { error: data.error || "Not found." };
+  } catch {
+    data = { error: "Could not reach dazzle serve." };
+  }
+  pages.set(path, { at: Date.now(), rev, data });
+  fetching = "";
+  const r = route();
+  if ((r.view === "agent" || r.view === "run") && pageOf(r) === path) draw();
+}
+const took = (run) => span((run.ended_at ? Date.parse(run.ended_at) : Date.now()) - Date.parse(run.started_at));
+function output(t) {
+  const before = t.omitted ? `<p class="note meta muted">${plural(t.omitted, "earlier line")} left out</p>` : "";
+  return before + (t.lines.length ? `<pre class="out">${esc(t.lines.join("\n"))}</pre>` : '<p class="note muted">No output yet.</p>');
+}
+
+function agentFrame(r) {
+  return `<div class="grid"><section class="main all sub">
+    <div class="head all sub"><h1 class="heading">${esc(r.name)}</h1><div class="aside meta muted" id="agent-what"></div></div>
+    <div class="all sub" id="agent-now"></div>
+    <div class="head ruled all sub"><h2 class="heading">Holds</h2></div>
+    <div class="all sub" id="agent-holds"></div>
+    <div class="head ruled all sub"><h2 class="heading">Runs</h2></div>
+    <div class="colhead ix meta all sub"><span class="c-id">No.</span><span class="c-title">Summary</span><span class="c-chan">Status</span><span class="c-state">Took · cost</span><span class="c-last right">Started</span></div>
+    <div class="all sub" id="agent-runs"></div>
+    <div class="head ruled all sub"><h2 class="heading">Persona</h2></div>
+    <div class="prose body" id="agent-persona"></div>
+  </section></div>`;
+}
+function agentFill(r, d) {
+  if (d.error) return fill("agent-now", `<p class="empty all">${esc(d.error)}</p>`);
+  const a = d.now;
+  fill("agent-what", a ? `${esc(a.kind)} · ${esc(a.model)} · ${doing(a)}` : "Retired");
+  const woke = d.woke.map((w) => `<a class="row all sub" href="${w.msg ? `#/t/${w.msg.thread_id}?m=${w.msg.id}` : "#/log"}">
+      <span class="c-id meta muted">${w.msg ? pad(w.msg.id).padStart(4, "0") : ""}</span>
+      <span class="c-title t"><span class="entry clip">${w.msg ? esc(title(w.msg.body)) : esc(w.reason)}</span>${w.msg ? `<span class="meta muted">${esc(w.msg.author)}</span>` : ""}</span>
+      <span class="c-chan meta muted clip">${w.msg ? esc(w.msg.channel) : ""}</span>
+      <span class="c-state meta clip">${esc(w.reason)}</span>
+      <span class="c-last meta muted">${w.msg ? when(w.msg.created_at) : ""}</span>
+      <span class="c-phone meta clip">${esc(w.reason)}${w.msg ? ` · ${esc(w.msg.author)} · ${esc(w.msg.channel)}` : ""}</span>
+    </a>`).join("");
+  fill("agent-now", d.live
+    ? `<p class="note meta"><a class="link" href="#/r/${d.live.run.id}">Run ${d.live.run.id}</a> · started ${when(d.live.run.started_at)} · running ${took(d.live.run)}</p>
+       ${woke ? `<p class="note meta muted">Woken by</p>${woke}` : ""}
+       <p class="note meta muted">Newest output, updating while it runs</p>${output(d.live)}`
+    : `<p class="empty all">${a ? `${doing(a)}. ${a.last_summary ? `Last: ${esc(a.last_summary)}` : ""}` : "Retired."}</p>`);
+  fill("agent-holds", d.holds.length ? d.holds.map(row).join("") : '<p class="empty all">No threads claimed.</p>');
+  fill("agent-runs", d.runs.length ? d.runs.map((u) => `<a class="row all sub" href="#/r/${u.id}">
+      <span class="c-id meta muted">${pad(u.id).padStart(4, "0")}</span>
+      <span class="c-title t"><span class="entry clip">${u.summary ? esc(u.summary) : '<span class="faint">No summary</span>'}</span></span>
+      <span class="c-chan meta muted clip">${esc(u.status)}</span>
+      <span class="c-state meta clip">${took(u)}${u.usd != null ? ` · ${money(u.usd)}` : ""}</span>
+      <span class="c-last meta muted">${when(u.started_at)}</span>
+      <span class="c-phone meta clip">${pad(u.id).padStart(4, "0")} · ${esc(u.status)} · ${took(u)}${u.usd != null ? ` · ${money(u.usd)}` : ""} · ${when(u.started_at)}</span>
+    </a>`).join("") : '<p class="empty all">No runs yet.</p>');
+  fill("agent-persona", d.persona ? prose(d.persona) : '<p class="muted">No persona file.</p>');
+}
+
+function runFrame(r) {
+  return `<div class="grid"><section class="main all sub">
+    <div class="head all sub"><h1 class="heading">Run ${r.id}</h1><div class="aside meta muted" id="run-what"></div></div>
+    <div class="all sub" id="run-out"></div>
+  </section></div>`;
+}
+function runFill(r, d) {
+  if (d.error) return fill("run-out", `<p class="empty all">${esc(d.error)}</p>`);
+  const u = d.run;
+  fill("run-what", `<a class="link" href="#/a/${encodeURIComponent(u.agent)}">${esc(u.agent)}</a> · ${esc(u.status)} · ${when(u.started_at)} · ${took(u)}${u.usd != null ? ` · ${money(u.usd)}` : ""}`);
+  fill("run-out", (u.summary ? `<p class="note">${esc(u.summary)}</p>` : "") + output(d));
 }
 
 // ---- log ----
@@ -510,7 +602,7 @@ async function fetchThread(id) {
 }
 
 // ---- drawing, polling, writing ----
-const VIEWS = { index: [indexFrame, indexFill], inbox: [inboxFrame, inboxFill], team: [teamFrame, teamFill], log: [logFrame, logFill], thread: [threadFrame, threadFill] };
+const VIEWS = { index: [indexFrame, indexFill], inbox: [inboxFrame, inboxFill], team: [teamFrame, teamFill], log: [logFrame, logFill], thread: [threadFrame, threadFill], agent: [agentFrame, agentFill], run: [runFrame, runFill] };
 function draw() {
   const r = route();
   if (r.view === "thread" || r.view === "message") {
@@ -521,6 +613,14 @@ function draw() {
     const root = msgs[0] && msgs[0].thread_id;
     if (root && (r.view === "message" || root !== r.id)) return threads.set(root, msgs), location.replace(`#/t/${root}?m=${r.id}`);
     r.view = "thread";
+  }
+  let data;
+  if (r.view === "agent" || r.view === "run") {
+    // Drawn once its answer is here; asked again when the board changes, and every poll while the run is live.
+    const path = pageOf(r), got = pages.get(path);
+    if (!got || got.rev !== S.rev || (running(r, got.data) && Date.now() - got.at > 1500)) fetchPage(path);
+    if (!got) return frame || chrome(r);
+    data = got.data;
   }
   if (r.view === "index" && r.q) {
     // Like a thread, a search is drawn once its answer is here, and asked again when the board changes.
@@ -535,7 +635,7 @@ function draw() {
     window.scrollTo(0, scrolls.get(location.hash) || 0);
     if (r.view === "thread" && threads.get(r.id).rev !== S.rev) fetchThread(r.id); // shown from memory; check for news
   }
-  fillFrame(r);
+  fillFrame(r, data);
   chrome(r);
 }
 async function poll() {
