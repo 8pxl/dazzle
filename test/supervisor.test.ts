@@ -1,6 +1,6 @@
 // The supervisor, driven end to end with fake agents: small shell scripts run through the
 // `command` harness. No network and no LLM.
-import { afterAll, afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test as serial } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { killGroup, roster } from "../src/agents";
@@ -8,9 +8,11 @@ import { paths } from "../src/dir";
 import { appliedFormula } from "../src/formula";
 import { fireSchedules, lockHeld } from "../src/supervisor";
 import { spentToday } from "../src/wakes";
-import { cleanup, type Dazzle, done, dz, ECHO, fake, mk, promptOf as prompt, runs, says, sleep, stopSupervisors, until, up } from "./helpers";
+import { cleanup, type Dazzle, done, dz, ECHO, fake, GATE, mk, open, promptOf as prompt, runs, says, sleep, stopSupervisors, until, up } from "./helpers";
 
-afterEach(stopSupervisors);
+// Every test has its own dazzle and supervisor, so they run at once; the supervisors stop at the end.
+const test = serial.concurrent;
+afterAll(stopSupervisors);
 afterAll(cleanup);
 
 const replies = (d: Dazzle, to: number) => (d.db.query("SELECT author, body FROM messages WHERE reply_to = ? ORDER BY id").all(to) as { author: string; body: string }[]).map((r) => `${r.author}: ${r.body}`);
@@ -46,13 +48,14 @@ test("a mention wakes one agent, which replies and sleeps; mentions while idle m
 }, 30_000);
 
 test("a mention that arrives during a run stays pending and starts the next run", async () => {
-  const d = await fake(`sleep 0.6\n${ECHO}`);
+  const d = await fake(`${GATE}\n${ECHO}`);
   const first = says("zebroid", "@pike first", d);
   up(d);
   await until(() => runs(d, "pike").length === 1, "the first run to start");
   const second = says("zebroid", "@pike second", d);
   // The busy agent is told by the footer of its next command.
   expect((await dz(d, ["whoami"], { as: "pike" })).out).toEndWith("· 1 new mention (general)\n");
+  open(d);
   const [r1, r2] = await done(d, "pike", 2);
   // Run 1 wasn't given the second mention. (Its situation block may still list the new thread.)
   const given = (p: string) => p.slice(0, p.indexOf("# How things stand"));
@@ -85,7 +88,7 @@ test("a crashed run is recorded, its wakes are queued again, and the lead is tol
 }, 30_000);
 
 test("kill -9 of the supervisor mid-run loses nothing: a new one adopts the run", async () => {
-  const d = await fake(`sleep 1.2\n${ECHO}`);
+  const d = await fake(`${GATE}\n${ECHO}`);
   const ask = says("zebroid", "@pike do X", d);
   const first = up(d);
   const pid = (await until(() => runs(d, "pike")[0]?.pid, "the run to start")) as number;
@@ -95,6 +98,8 @@ test("kill -9 of the supervisor mid-run loses nothing: a new one adopts the run"
   expect(() => process.kill(pid, 0)).not.toThrow(); // the agent is still working
 
   up(d);
+  await until(() => existsSync(paths(d.dir).log) && readFileSync(paths(d.dir).log, "utf8").includes("adopted run"), "the new supervisor to adopt the run");
+  open(d);
   const [run, ...more] = await done(d, "pike");
   expect(run).toMatchObject({ status: "ok", exit_code: 0, pid });
   expect(more).toEqual([]); // adopted, not started again
@@ -103,11 +108,12 @@ test("kill -9 of the supervisor mid-run loses nothing: a new one adopts the run"
 }, 30_000);
 
 test("a run that finishes while no supervisor is alive is picked up by the next one", async () => {
-  const d = await fake(`sleep 0.4\n${ECHO}`);
+  const d = await fake(`${GATE}\n${ECHO}`);
   const ask = says("zebroid", "@pike do X", d);
   const first = up(d);
   await until(() => runs(d, "pike")[0]?.pid, "the run to start");
   first.kill("SIGKILL");
+  open(d);
   await until(() => replies(d, ask.id).length === 1, "the agent to finish on its own");
   await sleep(200);
   expect(runs(d, "pike")[0]!.status).toBe("running"); // nobody has noticed yet
@@ -140,20 +146,26 @@ test("a second supervisor refuses to start", async () => {
 }, 30_000);
 
 test("up --daemon and down work every time, with status probing the lock throughout", async () => {
-  const d = await fake(ECHO);
-  for (let i = 0; i < 6; i++) {
-    // Probes racing the start must never make the supervisor lose its own lock.
-    const probes = Promise.all([1, 2, 3].map(() => dz(d, ["status"])));
-    const started = await dz(d, ["up", "--daemon", "--json"]);
-    await probes;
-    if (started.code !== 0) throw new Error(`start ${i + 1} failed: ${started.err}`);
-    expect(lockHeld(d.dir)).toBe(true);
-    expect(Number(readFileSync(paths(d.dir).pid, "utf8"))).toBe(started.json().pid);
-    expect((await dz(d, ["up", "--daemon"])).err).toContain("already running");
-    expect((await dz(d, ["down"])).out).toContain("Supervisor stopped.");
-    expect(lockHeld(d.dir)).toBe(false);
-  }
-  expect((await dz(d, ["down"])).out).toContain("No supervisor was running.");
+  // Six starts and stops: two each on three dazzles at once.
+  const [d] = await Promise.all(
+    [1, 2, 3].map(async () => {
+      const d = await fake(ECHO);
+      for (let i = 0; i < 2; i++) {
+        // Probes racing the start must never make the supervisor lose its own lock.
+        const probes = Promise.all([1, 2, 3].map(() => dz(d, ["status"])));
+        const started = await dz(d, ["up", "--daemon", "--json"]);
+        await probes;
+        if (started.code !== 0) throw new Error(`start ${i + 1} failed: ${started.err}`);
+        expect(lockHeld(d.dir)).toBe(true);
+        expect(Number(readFileSync(paths(d.dir).pid, "utf8"))).toBe(started.json().pid);
+        expect((await dz(d, ["up", "--daemon"])).err).toContain("already running");
+        expect((await dz(d, ["down"])).out).toContain("Supervisor stopped.");
+        expect(lockHeld(d.dir)).toBe(false);
+      }
+      return d;
+    }),
+  );
+  expect((await dz(d!, ["down"])).out).toContain("No supervisor was running.");
 }, 60_000);
 
 test("sleep sets the next wake, and a run that lingers after sleep is stopped", async () => {

@@ -78,6 +78,10 @@ if [ -z "$id" ]; then dazzle sleep "nothing to do" >/dev/null; exit 0; fi
 dazzle reply "$id" "got it" >/dev/null
 dazzle sleep "replied to $id" >/dev/null`;
 
+/** Holds a fake agent until the test calls open(d), so a test needn't guess how long a run takes. */
+export const GATE = `until [ -f "$DAZZLE_DIR/go" ]; do sleep 0.05; done`;
+export const open = (d: Dazzle) => writeFileSync(join(d.dir, "go"), "");
+
 /** A dazzle whose every agent is the given shell script. `$1` is the prompt file. */
 export async function fake(body: string, o: { agents?: string[]; extra?: string; args?: string } = {}): Promise<Dazzle> {
   const d = await mk();

@@ -1,5 +1,5 @@
 // The lead and the human's controls: the goal of record, hire and retire under max_agents, apply.
-import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test";
+import { afterAll, expect, setSystemTime, test as serial } from "bun:test";
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgent } from "../src/agents";
@@ -10,7 +10,9 @@ import { appliedFormula } from "../src/formula";
 import { buildPrompt } from "../src/prompt";
 import { cleanup, type Dazzle, done, dz, fake, mk, promptOf, runs, says, stopSupervisors, until, up } from "./helpers";
 
-afterEach(stopSupervisors);
+// Every test has its own dazzle and supervisor, so they run at once, except one that sets the clock; the supervisors stop at the end.
+const test = serial.concurrent;
+afterAll(stopSupervisors);
 afterAll(cleanup);
 
 const names = (d: Dazzle, where = "status = 'active'") => (d.db.query(`SELECT name FROM agents WHERE ${where} ORDER BY created_at, rowid`).all() as { name: string }[]).map((a) => a.name);
@@ -100,7 +102,7 @@ test("a resumed session is given its persona again when it changed since the las
   expect(buildPrompt(d.db, d.dir, appliedFormula(d.db), pike, { runId: 99, resumed: false, cwd: d.root, wakes: [] })).not.toContain("# Your persona has changed");
 });
 
-test("the wake packet says how long ago things happened", async () => {
+serial("the wake packet says how long ago things happened", async () => {
   const d = await mk({ agents: ["pike", "zebroid"] });
   const kei = { name: appliedFormula(d.db).human, human: true };
   const at = (hm: string) => setSystemTime(new Date(`2026-12-24T${hm}:00Z`));

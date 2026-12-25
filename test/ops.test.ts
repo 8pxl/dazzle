@@ -1,6 +1,6 @@
 // Setup and upkeep: templates, shared formulas, the registry, service files, doctor, export, skills, backups.
 import { Database } from "bun:sqlite";
-import { afterAll, afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test as serial } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +12,9 @@ import { service } from "../src/service";
 import { TEMPLATES } from "../src/templates";
 import { CLI, cleanup, type Dazzle, dz, fake, mk, stopSupervisors, until, up } from "./helpers";
 
-afterEach(stopSupervisors);
+// Every test has its own dazzle and supervisor, so they run at once; the supervisors stop at the end.
+const test = serial.concurrent;
+afterAll(stopSupervisors);
 afterAll(cleanup);
 
 const scratch: string[] = [];

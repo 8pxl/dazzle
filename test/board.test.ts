@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test as serial } from "bun:test";
 import { retire } from "../src/agents";
 import * as board from "../src/board";
 import { openDb, SCHEMA_VERSION } from "../src/db";
@@ -7,6 +7,8 @@ import { paths } from "../src/dir";
 import { cleanup, dz, mk } from "./helpers";
 
 afterAll(cleanup);
+// Every test has its own dazzle, so they run at once.
+const test = serial.concurrent;
 
 const human = { name: "kei", human: true };
 const as = (name: string) => ({ name, human: false });

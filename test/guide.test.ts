@@ -1,6 +1,6 @@
 // The member guide is the contract for the agent-facing CLI, so every `sh` example in it is run
 // here, in order, against a real board. If the guide and the CLI drift apart, this fails.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, test as serial } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as board from "../src/board";
@@ -8,6 +8,8 @@ import { paths } from "../src/dir";
 import { agentEnv, CLI, cleanup, type Dazzle, dz, mk, until } from "./helpers";
 
 afterAll(cleanup);
+// Every test has its own dazzle, so they run at once.
+const test = serial.concurrent;
 
 const guide = readFileSync(join(import.meta.dir, "..", "src", "guide", "member.md"), "utf8");
 const blocks = [...guide.matchAll(/```sh\n([\s\S]*?)```/g)].map((m) => m[1]!.replace(/^ {2}/gm, ""));
