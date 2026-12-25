@@ -473,26 +473,27 @@ function teamFill() {
 const pages = new Map(); // API path -> { at, rev, data }, for the agent, run and search views
 const pageOf = (r) =>
   r.view === "agent" ? `/api/agent/${encodeURIComponent(r.name)}` : r.view === "run" ? `/api/run/${r.id}` : r.view === "index" && r.q ? `/api/search?${searchKey(r)}` : "";
-const running = (r, d) => (r.view === "agent" ? !!d.live : d.run && d.run.status === "running");
+const running = (r, d) => d.lost || (r.view === "agent" ? !!d.live : d.run && d.run.status === "running");
 /** A run's output from what the page `had` and an answer with only the lines after the first `from`; without `from` the answer is whole. */
 const joined = (had, t) => (t.from == null ? t : { ...t, lines: [...had.lines.slice(t.omitted - had.omitted, t.from - had.omitted), ...t.lines] });
 let fetching = "";
 async function fetchPage(path) {
   if (fetching === path) return;
   fetching = path;
-  const rev = S.rev, had = (pages.get(path) || {}).data || {}, out = had.live || had; // an agent's page has its run's output in `live`
+  const rev = S.rev, before = pages.get(path), had = (before || {}).data || {}, out = had.live || had; // an agent's page has its run's output in `live`
   let data;
   try {
-    const res = await fetch(out.have ? `${path}?have=${out.have}` : path);
+    const res = await fetch(out.have ? `${path}?have=${out.have}` : path, { signal: AbortSignal.timeout(20000) });
     data = await res.json();
     if (!res.ok) data = { error: data.error || "Not found." };
     else if (data.live) data.live = joined(out, data.live);
     else if (data.run) data = joined(out, data);
   } catch {
-    data = { error: "Could not reach dazzle serve." };
+    data = { error: "Could not reach dazzle serve.", lost: true }; // asked again at the next poll
   }
+  if (fetching === path) fetching = "";
+  if (pages.get(path) !== before) return; // someone left and came back, and a later question was answered first
   pages.set(path, { at: Date.now(), rev, data });
-  fetching = "";
   const r = route();
   if (pageOf(r) === path) draw();
 }
@@ -635,7 +636,7 @@ function draw() {
   let data;
   const path = pageOf(r);
   if (path) {
-    // An agent, a run or a search is drawn once its answer is here; asked again when the board changes, and every poll while a run is live.
+    // An agent, a run or a search is drawn once its answer is here; asked again when the board changes, and every poll while a run is live or the answer was lost.
     const got = pages.get(path);
     if (!got || got.rev !== S.rev || (running(r, got.data) && Date.now() - got.at > 1500)) fetchPage(path);
     if (!got) return frame || chrome(r);
