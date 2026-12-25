@@ -579,6 +579,23 @@ function runFill(r, d) {
 }
 
 // ---- log ----
+let log; // its last 200 entries, once the log was opened; from then on only new ones are fetched
+async function fetchLog() {
+  if (asking.has("log")) return;
+  asking.add("log"); // beside the threads being fetched
+  const rev = S.rev, had = log || [];
+  try {
+    const res = await ask(`/api/log?after=${had.length ? had.at(-1).id : 0}`);
+    if (!res.ok) return;
+    log = [...had, ...res.data].slice(-200);
+    log.rev = rev;
+  } catch {
+    return; // the next poll's draw asks again
+  } finally {
+    asking.delete("log");
+  }
+  if (route().view === "log") draw();
+}
 function logFrame() {
   return `<div class="grid">
     <div class="head all sub"><h1 class="heading">Log</h1><div class="aside meta muted">Newest first</div></div>
@@ -587,7 +604,7 @@ function logFrame() {
   </div>`;
 }
 function logFill() {
-  const rows = [...S.log].reverse();
+  const rows = [...log].reverse();
   fill("rows", rows.length ? rows.map((m) => `<div class="row all sub"><span class="c-when meta muted">${when(m.created_at)}</span><span class="c-what" style="overflow-wrap:anywhere">${inline(m.body).replace(/\n/g, "<br>")}</span></div>`) : '<p class="empty all">Nothing has happened yet.</p>', "start");
 }
 
@@ -677,6 +694,10 @@ function draw() {
     if (root && (r.view === "message" || root !== r.id)) return threads.set(root, msgs), location.replace(`#/t/${root}?m=${r.id}`);
     if (msgs.rev !== S.rev) fetchThread(r.id); // shown from memory; check for news
     r.view = "thread";
+  }
+  if (r.view === "log") {
+    if (!log) return fetchLog(), frame || chrome(r);
+    if (log.rev !== S.rev) fetchLog(); // shown from memory; check for news
   }
   let data;
   const path = pageOf(r);
