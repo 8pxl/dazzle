@@ -16,11 +16,36 @@ import { buildPrompt, type Wake } from "./prompt";
 import { acceptGoal, goalState } from "./setup";
 import { now } from "./time";
 import type { Run } from "./transcript";
-import { enqueue, spentToday } from "./wakes";
+import { consume, enqueue, spentToday } from "./wakes";
 
 const TICK_MS = Number(process.env.DAZZLE_TICK_MS) || 2000;
 /** How long a run may keep going after `dazzle sleep` before it is stopped. */
 const GRACE_MS = Number(process.env.DAZZLE_GRACE_MS) || 30_000;
+
+type Pushed = { id: number; author: string; channel: string; reply_to: number | null; body: string };
+
+/** A message pushed into a running agent's session. The tag at the start is how its echo is recognised. */
+export const pushedText = (m: Pushed, human: string) =>
+  `[dazzle: message #${m.id}] From ${m.author === human ? "the human" : `${m.author}, the lead`}, in ${m.channel}${m.reply_to ? ` (a reply to #${m.reply_to})` : ""}, while you were working:\n\n${m.body}\n\nRead it now and act on it: it may change what you are doing. It counts as read; there is no need to fetch it again.`;
+
+/**
+ * The shell for a run that takes messages while it works. The harness reads a FIFO, which a small
+ * loop in the run's own shell fills from the input file: the prompt, then each line the supervisor
+ * appends. The loop ends when the output shows the turn is over, which closes the harness's input
+ * so it exits. Everything is in the run's process group, so the run needs no supervisor to finish.
+ */
+const liveShell = (cmd: string, input: string, fifo: string, out: string, exit: string, done: string) =>
+  `rm -f ${fifo}; mkfifo ${fifo} || { echo 1 > ${exit}; exit; }
+(n=0; while :; do
+  t=$(($(wc -l < ${input})))
+  if [ "$t" -gt "$n" ]; then tail -n +$((n + 1)) ${input} | head -n $((t - n)); n=$t; fi
+  tail -c 1000000 ${out} 2>/dev/null | grep -Eq ${shq(done)} && break
+  sleep 1
+done) > ${fifo} &
+feed=$!
+${cmd} > ${out} 2>&1; code=$?
+kill $feed 2>/dev/null; rm -f ${fifo}
+echo $code > ${exit}`;
 
 const alive = (pid: number) => {
   try {
@@ -101,6 +126,7 @@ export class Supervisor {
       this.minute = minute;
       this.everyMinute();
     }
+    this.push();
     if (existsSync(this.p.paused) || this.overBudget()) return;
     const due = this.db
       .query(
@@ -147,6 +173,8 @@ export class Supervisor {
       if (!e) continue;
       if (e.context !== undefined) context = e.context;
       if (e.sessionId) this.db.run("UPDATE runs SET session_id = ? WHERE id = ?", [e.sessionId, r.id]);
+      // A pushed message the agent has now been shown counts as read, by this run.
+      if (e.shown) consume(this.db, r.agent, [e.shown], r.id);
       if (e.usd !== undefined || e.tokens !== undefined) this.db.run("UPDATE runs SET usd = coalesce(?, usd), tokens = coalesce(?, tokens) WHERE id = ?", [e.usd ?? null, e.tokens ?? null, r.id]);
       // A session total, less what this agent's earlier runs in the same session were already charged.
       // A run that never reported one (a crash, say) is counted in the next run's share.
@@ -211,8 +239,11 @@ export class Supervisor {
     try {
       const cwd = workspace(this.dir, a.name, conf.workspace, true);
       const file = (ext: string) => this.p.run(a.name, id, ext);
-      writeAtomic(file("prompt"), buildPrompt(this.db, this.dir, this.f, a, { runId: id, resumed: !!sessionId, cwd, wakes }));
-      const cmd = adapter.command({ promptFile: file("prompt"), sessionId, model: conf.model, effort: conf.effort, permissionMode: conf.permission_mode, command: conf.command });
+      const prompt = buildPrompt(this.db, this.dir, this.f, a, { runId: id, resumed: !!sessionId, cwd, wakes });
+      writeAtomic(file("prompt"), prompt);
+      const live = conf.push_messages && adapter.push ? file("fifo") : undefined;
+      if (live) writeAtomic(file("stdin"), adapter.push!.line(prompt) + "\n");
+      const cmd = adapter.command({ promptFile: file("prompt"), sessionId, model: conf.model, effort: conf.effort, permissionMode: conf.permission_mode, command: conf.command, live });
       const env: Record<string, string> = {};
       for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !adapter.strip?.test(k)) env[k] = v;
       Object.assign(env, adapter.env, {
@@ -224,7 +255,9 @@ export class Supervisor {
       });
       // Detached, in its own process group, with the exit code written to a file: the run
       // outlives this supervisor, and whichever supervisor is around later can tell how it ended.
-      const child = spawn("/bin/sh", ["-c", `${cmd} > ${shq(file("jsonl"))} 2>&1; echo $? > ${shq(file("exit"))}`], { cwd, env, detached: true, stdio: "ignore" });
+      const out = shq(file("jsonl")), exit = shq(file("exit"));
+      const sh = live ? liveShell(cmd, shq(file("stdin")), shq(live), out, exit, adapter.push!.done) : `${cmd} > ${out} 2>&1; echo $? > ${exit}`;
+      const child = spawn("/bin/sh", ["-c", sh], { cwd, env, detached: true, stdio: "ignore" });
       child.on("error", (e) => this.say(`run ${id} (${a.name}) failed to start: ${e.message}`));
       child.unref();
       this.db.run("UPDATE runs SET pid = ? WHERE id = ?", [child.pid ?? null, id]);
@@ -233,6 +266,32 @@ export class Supervisor {
       // Leave the row running with no pid: the next tick reaps it as a crash and requeues its wakes.
       this.say(`run ${id} (${a.name}) failed to start: ${(e as Error).message}`);
       writeAtomic(this.p.run(a.name, id, "jsonl"), `dazzle could not start this run: ${(e as Error).message}\n`);
+    }
+  }
+
+  /**
+   * Hand what the human and the lead write to an agent to its run, if the run takes messages while it
+   * works. A wake is marked as pushed (its run_id set, still pending) before its line is written, so
+   * a message is never pushed twice. It stays pending until the agent is shown it (see ingest); if the
+   * run ends first, the next run is woken for it as if it had never been pushed.
+   */
+  private push(): void {
+    const t = team(this.db);
+    for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running' AND slept_at IS NULL").all() as Run[]) {
+      const input = this.p.run(r.agent, r.id, "stdin"), adapter = ADAPTERS[r.harness];
+      if (!adapter?.push || !existsSync(input)) continue;
+      const msgs = this.db
+        .query(
+          `SELECT w.id AS wake, m.id, m.author, m.channel, m.reply_to, m.body FROM wakes w JOIN messages m ON m.id = w.source_msg
+           WHERE w.agent = ? AND w.status = 'pending' AND w.run_id IS NULL AND w.due_at <= ? AND m.kind = 'post' AND (m.author = ? OR (m.author = ? AND m.author != w.agent))
+           ORDER BY m.id`,
+        )
+        .all(r.agent, now(), t.human, t.lead ?? "") as ({ wake: number } & Pushed)[];
+      for (const m of msgs) {
+        if (!this.db.run("UPDATE wakes SET run_id = ? WHERE id = ? AND status = 'pending' AND run_id IS NULL", [r.id, m.wake]).changes) continue;
+        appendFileSync(input, adapter.push.line(pushedText(m, t.human)) + "\n");
+        this.say(`pushed #${m.id} to run ${r.id} (${r.agent})`);
+      }
     }
   }
 

@@ -1,9 +1,10 @@
 // The supervisor, driven end to end with fake agents: small shell scripts run through the
 // `command` harness. No network and no LLM.
 import { afterAll, expect, test as serial } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { killGroup, roster } from "../src/agents";
+import { post } from "../src/board";
 import { paths } from "../src/dir";
 import { appliedFormula } from "../src/formula";
 import { fireSchedules, lockHeld } from "../src/supervisor";
@@ -327,3 +328,70 @@ test("wait blocks until something arrives, and never returns the same thing twic
   expect((await dz(d, ["wait", "--timeout", "5s"], { as: "zebroid" })).out).toContain("The timer you set fired.");
   expect((await dz(d, ["wait", "--timeout", "1s", "--json"], { as: "zebroid" })).json()).toEqual([]);
 }, 30_000);
+
+test("push_messages: the human's and the lead's messages reach a running Claude Code agent once; teammates' wait", async () => {
+  // A fake `claude` that, like the real one with --replay-user-messages, echoes each input line when
+  // it shows it to the agent (or never, once `deaf` exists), and ends its turn when `finish` exists.
+  const d = await mk({
+    toml: `[dazzle]\nname = "t"\nhuman = "kei"\n[defaults]\nharness = "claude-code"\nworkspace = "shared"\npush_messages = true\n[lead]\nharness = "command"\ncommand = "true"\n`,
+    agents: ["pike", "zebroid"],
+  });
+  const bin = join(d.root, "bin"), flag = (f: string) => join(d.dir, f);
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "claude"),
+    `#!/bin/sh
+echo "$*" >> "${d.root}/args"
+echo '{"type":"system","subtype":"init","session_id":"s1"}'
+(until [ -f "${flag("finish")}" ]; do sleep 0.05; done; echo '{"type":"result","subtype":"success","total_cost_usd":0.01,"session_id":"s1","usage":{}}') &
+while IFS= read -r line; do [ -f "${flag("deaf")}" ] || printf '%s\\n' "$line"; done
+wait`,
+    { mode: 0o755 },
+  );
+  up(d, { PATH: `${bin}:${process.env.PATH}` });
+  const human = { name: "kei", human: true };
+  const wake = (msg: number) => d.db.query("SELECT status, run_id FROM wakes WHERE agent = 'pike' AND source_msg = ?").get(msg) as { status: string; run_id: number | null };
+  const out = (id: number) => (existsSync(paths(d.dir).run("pike", id, "jsonl")) ? readFileSync(paths(d.dir).run("pike", id, "jsonl"), "utf8") : "");
+
+  says("zebroid", "@pike start on the importer", d);
+  const r1 = await until(() => runs(d, "pike").find((r) => r.session_id === "s1"), "pike's run to start");
+  expect(readFileSync(join(d.root, "args"), "utf8")).toContain("--input-format stream-json --replay-user-messages");
+
+  // The human's message is pushed, shown, and counts as read by this run. No second run starts.
+  const stop = post(d.db, human, { body: "@pike stop: use the old parser instead" });
+  await until(() => wake(stop.id).status === "taken", "the human's message to be shown");
+  expect(wake(stop.id)).toEqual({ status: "taken", run_id: r1.id });
+  expect(out(r1.id)).toContain(`[dazzle: message #${stop.id}] From the human, in general, while you were working:\\n\\n@pike stop: use the old parser instead`);
+
+  // The lead's is pushed too. A teammate's waits for the next run.
+  const fromLead = says("quagga", "@pike and keep the tests green", d);
+  const note = says("zebroid", "@pike fyi the CI is slow today", d);
+  await until(() => wake(fromLead.id).status === "taken", "the lead's message to be shown");
+  await sleep(300);
+  expect(wake(note.id)).toEqual({ status: "pending", run_id: null });
+  expect(out(r1.id)).not.toContain("CI is slow");
+
+  // Pushed but never shown before the run ends: the next run is woken for it, and gets it once.
+  writeFileSync(flag("deaf"), "");
+  const late = post(d.db, human, { body: "@pike one more thing: update the docs" });
+  await until(() => wake(late.id).run_id === r1.id, "the late message to be pushed");
+  expect(wake(late.id).status).toBe("pending");
+  writeFileSync(flag("finish"), "");
+  const [, r2] = await done(d, "pike", 2);
+  expect(runs(d, "pike").map((r) => r.status)).toEqual(["ok", "ok"]);
+  expect([wake(late.id), wake(note.id)]).toEqual([{ status: "taken", run_id: r2!.id }, { status: "taken", run_id: r2!.id }]);
+  expect(prompt(d, r2!)).toContain("one more thing: update the docs");
+  expect(prompt(d, r2!)).toContain("CI is slow");
+  expect(prompt(d, r2!)).not.toContain(`#${stop.id} general · kei`); // shown in the first run, so not waiting again
+  expect(existsSync(paths(d.dir).run("pike", r1.id, "fifo"))).toBe(false);
+
+  // A live run killed from outside is a crash as before: what woke it is queued again, nothing is left running.
+  rmSync(flag("finish"));
+  const again = says("zebroid", "@pike next task", d);
+  const r3 = await until(() => runs(d, "pike").find((r) => r.id > r2!.id && r.pid), "pike's third run");
+  await until(() => out(r3.id).includes("s1"), "the third run to start reading");
+  killGroup(r3.pid!, "SIGKILL");
+  await until(() => runs(d, "pike").find((r) => r.id === r3.id && r.status === "crashed"), "the killed run to count as a crash");
+  expect(wake(again.id)).toMatchObject({ status: "pending", run_id: null });
+  expect(Bun.spawnSync(["pgrep", "-f", paths(d.dir).run("pike", r3.id, "fifo")]).stdout.toString()).toBe("");
+}, 60_000);

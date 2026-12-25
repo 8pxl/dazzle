@@ -11,6 +11,7 @@ export type Conf = {
   permission_mode?: string;
   workspace: string; // worktree | shared | private
   command?: string; // for the `command` harness
+  push_messages?: boolean; // Claude Code only: the human's and the lead's messages reach a running agent
 };
 export type Seed = Partial<Conf> & { persona: string; count: number; schedule: string[] };
 export type Formula = {
@@ -28,7 +29,7 @@ export const HARNESSES = ["claude-code", "codex", "command"];
 export const RESERVED = ["human", "lead", "all", "system", "formula"];
 export const validName = (s: string) => /^[a-z][a-z0-9_-]{0,30}$/.test(s) && !RESERVED.includes(s);
 
-const CONF_KEYS = ["harness", "model", "effort", "permission_mode", "workspace", "command"];
+const CONF_KEYS = ["harness", "model", "effort", "permission_mode", "workspace", "command", "push_messages"];
 const WORKSPACES = ["worktree", "shared", "private"];
 
 function keys(table: Record<string, unknown>, allowed: string[], where: string) {
@@ -36,14 +37,15 @@ function keys(table: Record<string, unknown>, allowed: string[], where: string) 
 }
 
 function conf(t: Record<string, unknown>, where: string): Partial<Conf> {
-  const out: Record<string, string> = {};
+  const out: Record<string, string | boolean> = {};
   for (const k of CONF_KEYS) {
     if (t[k] === undefined) continue;
-    if (typeof t[k] !== "string") fail(`dazzle.toml: ${where}.${k} must be a string`);
-    out[k] = t[k] as string;
+    const want = k === "push_messages" ? "boolean" : "string";
+    if (typeof t[k] !== want) fail(`dazzle.toml: ${where}.${k} must be ${want === "boolean" ? "true or false" : "a string"}`);
+    out[k] = t[k] as string | boolean;
   }
-  if (out.harness && !HARNESSES.includes(out.harness)) fail(`dazzle.toml: ${where}.harness must be one of ${HARNESSES.join(", ")}`);
-  if (out.workspace && !WORKSPACES.includes(out.workspace)) fail(`dazzle.toml: ${where}.workspace must be one of ${WORKSPACES.join(", ")}`);
+  if (typeof out.harness === "string" && !HARNESSES.includes(out.harness)) fail(`dazzle.toml: ${where}.harness must be one of ${HARNESSES.join(", ")}`);
+  if (typeof out.workspace === "string" && !WORKSPACES.includes(out.workspace)) fail(`dazzle.toml: ${where}.workspace must be one of ${WORKSPACES.join(", ")}`);
   return out;
 }
 

@@ -1,4 +1,6 @@
 // Claude Code, headless: `claude -p` with the prompt on stdin and one JSON event per output line.
+// With push_messages, stdin is a stream of JSON messages instead: the prompt, then whatever the
+// supervisor pushes. Claude Code hands each one to the agent between tool calls and echoes it back.
 import { shq } from "../dir";
 import type { Adapter } from "./index";
 
@@ -26,9 +28,10 @@ export const claudeCode: Adapter = {
       ...(o.effort ? ["--effort", o.effort] : []),
       ...(o.permissionMode ? ["--permission-mode", o.permissionMode] : []),
       ...(o.sessionId ? ["--resume", o.sessionId] : []),
+      ...(o.live ? ["--input-format", "stream-json", "--replay-user-messages"] : []),
     ]
       .map(shq)
-      .join(" ") + ` < ${shq(o.promptFile)}`,
+      .join(" ") + ` < ${shq(o.live ?? o.promptFile)}`,
   // No turn limit is ever passed. Shell timeouts are raised so a long `dazzle wait` isn't cut short.
   env: { BASH_DEFAULT_TIMEOUT_MS: DAY, BASH_MAX_TIMEOUT_MS: DAY },
   // A supervisor started from inside a Claude Code session must not pass that session on.
@@ -43,6 +46,9 @@ export const claudeCode: Adapter = {
     if (e.type === "system" && e.subtype === "init") return { sessionId: e.session_id };
     if (e.type === "assistant" || e.type === "user") {
       const content = e.message?.content;
+      // A pushed message, echoed when the agent is shown it.
+      const pushed = e.type === "user" && typeof content === "string" ? /^\[dazzle: message #(\d+)\]/.exec(content) : null;
+      if (pushed) return { text: content, shown: Number(pushed[1]) };
       const text = (typeof content === "string" ? [content] : (content ?? []).map(block)).filter(Boolean).join("\n");
       // What the model read at this turn is the session's size. A subagent's turns are its own, not the session's.
       const u = e.type === "assistant" && !e.parent_tool_use_id ? e.message?.usage : undefined;
@@ -56,5 +62,10 @@ export const claudeCode: Adapter = {
       return { sessionId: e.session_id, sessionUsd: e.total_cost_usd, tokens, text: e.is_error ? `(the run ended with an error) ${e.result ?? e.subtype}` : undefined };
     }
     return null;
+  },
+  push: {
+    line: (text) => JSON.stringify({ type: "user", message: { role: "user", content: text } }),
+    // The result line, whatever order its keys come in.
+    done: '"type":"result".*"total_cost_usd"|"total_cost_usd".*"type":"result"',
   },
 };
