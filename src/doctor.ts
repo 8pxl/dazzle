@@ -36,7 +36,8 @@ export function doctor(db: Database, dir: string, f: Formula): Check[] {
   const { user_version: v } = db.query("PRAGMA user_version").get() as { user_version: number };
   add("schema", v === SCHEMA_VERSION ? "ok" : "fail", v === SCHEMA_VERSION ? `version ${v}` : `the board is at version ${v} and this dazzle expects ${SCHEMA_VERSION}. Use a newer dazzle`);
   const { v: sqlite } = db.query("SELECT sqlite_version() AS v").get() as { v: string };
-  add("search", hasFts5(db) ? "ok" : "warn", hasFts5(db) ? `SQLite ${sqlite} has FTS5` : `SQLite ${sqlite} has no FTS5, so \`dazzle read --search\` can't run. On macOS Bun uses the system's SQLite`);
+  const fts = hasFts5(db);
+  add("search", fts ? "ok" : "warn", fts ? `SQLite ${sqlite} has FTS5` : `SQLite ${sqlite} has no FTS5, so \`dazzle read --search\` can't run. On macOS Bun uses the system's SQLite`);
 
   try {
     const same = JSON.stringify(parseFormula(readFileSync(p.formula, "utf8"))) === JSON.stringify(f);
