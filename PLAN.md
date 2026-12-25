@@ -381,9 +381,12 @@ stay alive.
   how things stand, plus the goal, the pinned rules or the persona when one
   changed since its previous run.
 - **Both:** the packet ends with how things stand: how long ago each waking
-  message was written, the six most recently active open or claimed threads
-  with their age, holder and last activity, each teammate running or idle and
-  for how long, and the human's oldest top-level post with no reply.
+  message was written, how long ago the agent's own last run ended, the open or
+  claimed thread that has gone longest with nothing happening (and whether
+  anyone holds it), the six most recently active of the others with their age,
+  holder and last activity, each teammate running or idle and for how long, and
+  the human's oldest top-level post with no reply. Threads in `updates` and
+  `rules` are notes, not work, and are left out.
 
 The preamble tells agents what they can do. It doesn't prescribe a process.
 

@@ -46,9 +46,10 @@ function why(db: Database, f: Formula, w: Wake): string {
 }
 
 const THREADS = 6; // the open and claimed threads listed, most recently active first
+const NOT_WORK = ["updates", "rules"]; // threads there are notes, not work someone still has to do
 
 /** How long ago things happened, since an agent can't see time pass. Facts only. */
-function situation(db: Database, f: Formula, a: Agent, ids: number[]): string {
+function situation(db: Database, f: Formula, a: Agent, runId: number, ids: number[]): string {
   const t = Date.now(), ago = (iso: string) => `${fmtDuration(Math.max(0, t - Date.parse(iso)))} ago`;
   const clip = (s: string) => {
     const line = s.trim().split("\n")[0]!;
@@ -56,17 +57,29 @@ function situation(db: Database, f: Formula, a: Agent, ids: number[]): string {
   };
   const lines = ["# How things stand"];
   if (ids.length) lines.push(`- What woke you: ${ids.map((id) => `#${id} was written ${ago(getMsg(db, id).created_at)}`).join(", ")}.`);
+  const last = db.query("SELECT id, started_at, ended_at FROM runs WHERE agent = ? AND id < ? ORDER BY id DESC LIMIT 1").get(a.name, runId) as { id: number; started_at: string; ended_at: string | null } | null;
+  lines.push(last ? `- Your last run: run ${last.id}, ${last.ended_at ? `ended ${ago(last.ended_at)}` : `started ${ago(last.started_at)}`}.` : "- This is your first run.");
 
   type T = { id: number; body: string; state: string; claimed_by: string | null; created_at: string; last: string };
   const threads = db
     .query(
       `SELECT r.id, r.body, r.state, r.claimed_by, r.created_at,
          max(coalesce(r.state_at, ''), (SELECT max(m.created_at) FROM messages m WHERE m.thread_id = r.id)) AS last
-       FROM messages r WHERE r.id = r.thread_id AND r.state IN ('open', 'claimed') ORDER BY last DESC`,
+       FROM messages r WHERE r.id = r.thread_id AND r.state IN ('open', 'claimed') AND r.channel NOT IN (${NOT_WORK.map(() => "?").join(", ")})
+       ORDER BY last DESC`,
     )
-    .all() as T[];
-  lines.push(threads.length ? `- Open and claimed threads: ${threads.length}${threads.length > THREADS ? `, the ${THREADS} most recently active` : ""}.` : "- No open or claimed threads.");
-  for (const r of threads.slice(0, THREADS))
+    .all(...NOT_WORK) as T[];
+  const held = (r: T) => (r.state === "claimed" ? `claimed by ${r.claimed_by}` : "open, nobody has claimed it");
+  // The thread that has gone longest with nothing happening comes first, so it can't be missed.
+  const quiet = threads.at(-1);
+  if (quiet) lines.push(`- Quiet longest: #${quiet.id}, ${held(quiet)}, nothing for ${fmtDuration(Math.max(0, t - Date.parse(quiet.last)))}, started ${ago(quiet.created_at)}: ${clip(quiet.body)}`);
+  const rest = threads.slice(0, -1);
+  lines.push(
+    !threads.length ? "- No open or claimed threads, apart from updates and rules posts."
+    : rest.length ? `- Other open and claimed threads: ${rest.length}${rest.length > THREADS ? `, the ${THREADS} most recently active` : ""}.`
+    : "- No other open or claimed threads.",
+  );
+  for (const r of rest.slice(0, THREADS))
     lines.push(`  - #${r.id} ${r.state === "claimed" ? `claimed by ${r.claimed_by}` : "open"}, started ${ago(r.created_at)}, last activity ${ago(r.last)}: ${clip(r.body)}`);
 
   const mates = [...team(db).active].filter((n) => n !== a.name).map((n) => {
@@ -98,7 +111,7 @@ function packet(db: Database, f: Formula, a: Agent, runId: number, wakes: Wake[]
     prev?.status === "crashed" ? `Your previous run (${prev.id}) crashed or was killed before it ended. Check what it left unfinished.` : "",
     `Why you woke:\n${[...new Set(wakes.map((w) => `- ${why(db, f, w)}`))].join("\n") || "- no recorded reason"}`,
     ids.length ? `Messages waiting for you:\n\n${ids.map((id) => fmtMsg(getMsg(db, id))).join("\n")}` : "",
-    situation(db, f, a, ids),
+    situation(db, f, a, runId, ids),
     "When you're done for now, end your run with `dazzle sleep 'summary'`.",
   ];
   return lines.filter(Boolean).join("\n\n");

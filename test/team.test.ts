@@ -107,6 +107,10 @@ test("the wake packet says how long ago things happened", async () => {
   const run = (agent: string, started: string, ended: string | null) =>
     d.db.run("INSERT INTO runs (agent, harness, started_at, ended_at, status) VALUES (?, 'command', ?, ?, ?)", [agent, `2026-12-24T${started}:00.000Z`, ended && `2026-12-24T${ended}:00.000Z`, ended ? "ok" : "running"]);
   try {
+    at("08:50");
+    const quagga = { name: "quagga", human: false };
+    board.post(d.db, quagga, { channel: "updates", body: "The login page is fixed." }); // notes, not work: left out
+    board.post(d.db, quagga, { channel: "rules", body: "Rebase before merging." });
     at("09:00");
     const unanswered = board.post(d.db, kei, { body: "Ship it Friday?" });
     at("09:10");
@@ -120,6 +124,7 @@ test("the wake packet says how long ago things happened", async () => {
     at("10:00");
     const ping = says("zebroid", "@pike can you look at the login page?", d);
     run("quagga", "09:45", "09:50");
+    const mine = Number(run("pike", "09:15", "09:25").lastInsertRowid);
     run("zebroid", "10:05", null);
     at("10:12");
     const p = buildPrompt(d.db, d.dir, appliedFormula(d.db), getAgent(d.db, "pike")!, { runId: 9, resumed: true, cwd: d.root, wakes: [{ id: 1, reason: "mention", source_msg: ping.id }] });
@@ -127,11 +132,12 @@ test("the wake packet says how long ago things happened", async () => {
     expect(block.trim().split("\n")).toEqual([
       "# How things stand",
       `- What woke you: #${ping.id} was written 12m ago.`,
-      "- Open and claimed threads: 4.",
+      `- Your last run: run ${mine}, ended 47m ago.`,
+      `- Quiet longest: #${unanswered.id}, open, nobody has claimed it, nothing for 1h12m, started 1h12m ago: Ship it Friday?`,
+      "- Other open and claimed threads: 3.",
       `  - #${ping.id} open, started 12m ago, last activity 12m ago: @pike can you look at the login page?`,
       `  - #${job.id} claimed by pike, started 42m ago, last activity 32m ago: Fix the login page`,
       `  - #${asked.id} open, started 1h02m ago, last activity 52m ago: Is staging up?`,
-      `  - #${unanswered.id} open, started 1h12m ago, last activity 1h12m ago: Ship it Friday?`,
       "- Teammates: quagga idle since 22m ago; zebroid running for 7m.",
       `- The human's oldest unanswered post: #${unanswered.id} in general, 1h12m ago.`,
     ]);
@@ -139,7 +145,7 @@ test("the wake packet says how long ago things happened", async () => {
     // The thread list stays short however many threads are open.
     for (let i = 0; i < 5; i++) says("zebroid", `chore ${i}`, d);
     const more = buildPrompt(d.db, d.dir, appliedFormula(d.db), getAgent(d.db, "pike")!, { runId: 10, resumed: true, cwd: d.root, wakes: [] });
-    expect(more).toContain("- Open and claimed threads: 9, the 6 most recently active.");
+    expect(more).toContain("- Other open and claimed threads: 8, the 6 most recently active.");
     expect(more.match(/^ {2}- #/gm)!.length).toBe(6);
     expect(more).not.toContain("What woke you");
   } finally {
