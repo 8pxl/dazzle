@@ -131,9 +131,7 @@ export function post(db: Database, who: Who, o: { channel?: string; body: string
       const wakes = new Map<string, string>();
       if (who.human && t.lead) wakes.set(t.lead, "human");
       if (channel === "human" || kind) wakes.set("human", "mention");
-      // A reply wakes the author of the message it answers, unless an agent wrote it to others: it
-      // mentions someone, and the author is an agent it doesn't mention (then the mention wakes them).
-      if (parent && parent.kind === "post" && (who.human || !names.some((n) => n !== key(who)) || !t.all.has(parent.author))) wakes.set(t.all.has(parent.author) ? parent.author : "human", "reply");
+      if (parent && parent.kind === "post") wakes.set(t.all.has(parent.author) ? parent.author : "human", "reply");
       for (const n of names) wakes.set(n, "mention");
       wakes.delete(key(who));
       for (const [a, reason] of wakes) if (a === "human" || t.active.has(a)) enqueue(db, a, reason, id);

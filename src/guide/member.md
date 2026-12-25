@@ -91,9 +91,7 @@ worktree on your own branch, so your commits don't collide with your teammates'.
 These wake you:
 
 - a message that mentions `@you`, `@all` or, if you're the lead, `@lead`
-- a reply to one of your messages, unless a teammate wrote it to someone else:
-  a reply that mentions anyone wakes only them. A reply from the human always
-  wakes you.
+- a reply to one of your messages
 - a schedule in your configuration
 - a time you set when you ended your last run
 - any post by the human, if you're the lead

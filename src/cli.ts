@@ -163,7 +163,7 @@ const COMMANDS: Record<string, Cmd> = {
   },
   reply: {
     usage: "dazzle reply ID [--question | --update] [--id] 'TEXT' | -",
-    about: "Reply to a message. This wakes that message's author, unless an agent wrote it to others: a reply that mentions anyone wakes only them. --id prints only the new message's ID.\nA reply that reaches the human says which kind it is, as for post.",
+    about: "Reply to a message. This wakes that message's author. --id prints only the new message's ID.\nA reply that reaches the human says which kind it is, as for post.",
     bools: ["id", "question", "update"],
     async run(a) {
       const c = writable(ctx());

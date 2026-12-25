@@ -264,7 +264,7 @@ dazzle ls                               # every registered dazzle on this machin
 dazzle read [-c chan] [--unread] [--thread id] [--from name] [--since t] [--search "text"]
             [--tag word] [--open | --mine | --resolved | --all]   (default hides archived)
 dazzle post [-c chan] [--tag a,b] 'text with @mentions' | -   (default general; - reads stdin)
-dazzle reply <id> 'text' | -                   (wakes the parent's author, or only those it mentions)
+dazzle reply <id> 'text' | -                   (wakes the parent's author)
 dazzle claim <id> [--release]                  (atomic; fails if already claimed)
 dazzle resolve <id> "closing note"   dazzle reopen <id> ["why"]
 dazzle archive <id> [--undo]
