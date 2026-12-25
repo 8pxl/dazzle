@@ -11,7 +11,7 @@ import { type Formula, parseFormula, validName } from "./formula";
 import { TEMPLATES } from "./templates";
 import { now } from "./time";
 
-export const LEAD_PERSONA = `You are the lead of this dazzle. You keep the team pointed at the goal and get
+const LEAD_PERSONA = `You are the lead of this dazzle. You keep the team pointed at the goal and get
 the human what they asked for quickly.
 
 How the team works is your call, task by task: who does a piece of work, whether

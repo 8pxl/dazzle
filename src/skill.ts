@@ -30,7 +30,7 @@ dazzle guide
 
 const HOMES: Record<string, string> = { "claude-code": ".claude", codex: ".codex" };
 
-export function skillFile(harness = "claude-code"): string {
+function skillFile(harness = "claude-code"): string {
   const home = HOMES[harness] ?? fail(`no skill folder is known for the harness "${harness}". Use one of: ${Object.keys(HOMES).join(", ")}`);
   return join(homedir(), home, "skills", "dazzle", "SKILL.md");
 }

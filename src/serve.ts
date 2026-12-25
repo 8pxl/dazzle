@@ -20,7 +20,7 @@ const ui = page as unknown as string; // Bun's types call every .html import a b
 export const LOCAL = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 const FONTS: Record<string, string> = { "/fonts/aspekta.woff2": aspekta, "/fonts/geist-mono.woff2": geistMono };
 /** Which page this server sends. An open tab whose page differs reloads itself. */
-export const BUILD = Bun.hash(ui).toString(36);
+const BUILD = Bun.hash(ui).toString(36);
 
 const one = (db: Database, sql: string) => Object.values(db.query(sql).get() as Record<string, unknown>).join(".");
 
