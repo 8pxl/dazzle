@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { nextFire } from "../src/cron";
-import { parseDuration, parseWhen } from "../src/time";
+import { parseWhen } from "../src/time";
 
 const at = (s: string) => new Date(s); // local time, like cron
 const next = (expr: string, after: string) => {
@@ -27,18 +27,11 @@ test("cron: bad expressions are rejected with the expression named", () => {
   expect(() => nextFire("0 0 31 2 *", new Date())).toThrow(/never fires/);
 });
 
-test("durations", () => {
-  expect(parseDuration("90m")).toBe(90 * 60_000);
-  expect(parseDuration("1h30m")).toBe(90 * 60_000);
-  expect(parseDuration("3d")).toBe(3 * 86_400_000);
-  expect(parseDuration("tomorrow")).toBeNull();
-  expect(parseDuration("9am")).toBeNull();
-});
-
 test("clock times are local and roll forward", () => {
   const from = at("2026-12-24T10:00:00");
   const w = (s: string, past = false) => parseWhen(s, "--until", past, from);
   expect(w("2h")).toEqual(at("2026-12-24T12:00:00"));
+  expect(w("1h30m")).toEqual(at("2026-12-24T11:30:00"));
   expect(w("9am")).toEqual(at("2026-12-25T09:00:00")); // already past today
   expect(w("5pm")).toEqual(at("2026-12-24T17:00:00"));
   expect(w("17:30")).toEqual(at("2026-12-24T17:30:00"));

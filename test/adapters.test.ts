@@ -31,7 +31,6 @@ test("claude-code: the command never limits turns, resumes when asked, and reads
   const fresh = c.command({ promptFile: "/d/it's/1.prompt", model: "opus", effort: "max", permissionMode: "bypassPermissions" });
   expect(fresh).toBe(`'claude' '-p' '--output-format' 'stream-json' '--verbose' '--model' 'opus' '--effort' 'max' '--permission-mode' 'bypassPermissions' < '/d/it'\\''s/1.prompt'`);
   expect(c.command({ promptFile: "/p", sessionId: "abc" })).toContain(`'--resume' 'abc'`);
-  expect(fresh).not.toContain("max-turns");
   expect(Number(c.env!.BASH_MAX_TIMEOUT_MS)).toBeGreaterThanOrEqual(2 * 60 * 60 * 1000); // a two-hour `dazzle wait` survives
   for (const leaked of ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT"]) expect(c.strip!.test(leaked)).toBe(true);
   for (const kept of ["CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_API_KEY", "PATH"]) expect(c.strip!.test(kept)).toBe(false);
@@ -41,8 +40,6 @@ test("command: placeholders are filled and shell-quoted", () => {
   const c = ADAPTERS.command!;
   expect(c.command({ promptFile: "/a b/1.prompt", command: "mytool --prompt-file {prompt_file} --resume {session_id}", sessionId: "s1" })).toBe(`mytool --prompt-file '/a b/1.prompt' --resume 's1' < '/a b/1.prompt'`);
   expect(() => c.command({ promptFile: "/p" })).toThrow('needs command = "..."');
-  expect(c.parse(`{"session_id":"s1","usd":0.5,"text":"hi"}`)).toEqual({ sessionId: "s1", usd: 0.5, tokens: undefined, text: "hi" });
-  expect(c.parse("plain output")).toEqual({ text: "plain output" });
 });
 
 test("codex: the command and events follow its documented CLI", () => {

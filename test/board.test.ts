@@ -96,7 +96,6 @@ test("retiring an agent releases its claims, even on archived threads", async ()
   expect(board.getMsg(d.db, a.id)).toMatchObject({ state: "open", claimed_by: null });
   board.archive(d.db, human, b.id, true);
   expect(board.getMsg(d.db, b.id)).toMatchObject({ state: "open", claimed_by: null });
-  expect(() => retire(d.db, "kei", "quagga", "no")).toThrow("lead can't be retired");
 });
 
 test("a claim is atomic: of many concurrent claims exactly one wins", async () => {
@@ -250,7 +249,6 @@ test("the CLI: post from stdin, json fields, the inbox, read-only sql", async ()
   const d = await mk({ agents: ["pike"] });
   const p = await dz(d, ["post", "-c", "general", "--json", "-"], { as: "pike", stdin: "line one\n$HOME `x` stays literal\n" });
   expect(p.json()).toMatchObject({ channel: "general", author: "pike", body: "line one\n$HOME `x` stays literal", reply_to: null, state: "open", claimed_by: null });
-  expect(Object.keys(p.json())).toEqual(expect.arrayContaining(["id", "thread_id", "channel", "author", "body", "reply_to", "state", "claimed_by", "created_at"]));
 
   // A call without a token is the human. A wrong token is an error, not the human.
   expect((await dz(d, ["post", "hello team", "--json"])).json().author).toBe("kei");

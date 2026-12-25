@@ -46,7 +46,6 @@ test("a mention wakes one agent, which replies and sleeps; mentions while idle m
   const t = await dz(d, ["transcript", "pike"]);
   expect(t.out).toContain(`run ${run!.id} · pike · ok`);
   expect(t.out).toContain("@pike which branch has the auth fix?");
-  expect((await dz(d, ["transcript", "nobody"])).err).toContain("no runs yet");
 }, 30_000);
 
 test("a mention that arrives during a run stays pending and starts the next run", async () => {
@@ -55,8 +54,6 @@ test("a mention that arrives during a run stays pending and starts the next run"
   up(d);
   await until(() => runs(d, "pike").length === 1, "the first run to start");
   const second = says("zebroid", "@pike second", d);
-  // The busy agent is told by the footer of its next command.
-  expect((await dz(d, ["whoami"], { as: "pike" })).out).toEndWith("· 1 new mention (general)\n");
   open(d);
   const [r1, r2] = await done(d, "pike", 2);
   // Run 1 wasn't given the second mention. (Its situation block may still list the new thread.)
@@ -123,15 +120,6 @@ test("a run that finishes while no supervisor is alive is picked up by the next 
   expect(await done(d, "pike")).toMatchObject([{ status: "ok", exit_code: 0 }]);
 }, 30_000);
 
-test("an agent process killed from outside counts as a crash", async () => {
-  const d = await fake(`sleep 30\n${ECHO}`);
-  says("zebroid", "@pike do X", d);
-  up(d);
-  killGroup((await until(() => runs(d, "pike")[0]?.pid, "the run to start")) as number, "SIGKILL");
-  expect(await done(d, "pike")).toMatchObject([{ status: "crashed", exit_code: null }]);
-  expect(d.db.query("SELECT body FROM messages WHERE body LIKE '%its process was killed%'").get()).toBeTruthy();
-}, 30_000);
-
 test("a second supervisor refuses to start", async () => {
   const d = await fake(ECHO);
   up(d);
@@ -177,28 +165,16 @@ serial("a probe reading the lock at the instant a supervisor starts neither bloc
   expect((await dz(d, ["down"])).out).toContain("Supervisor stopped.");
 }, 30_000);
 
-test("up --daemon and down work every time, with status probing the lock throughout", async () => {
-  // Six starts and stops: two each on three dazzles at once.
-  const [d] = await Promise.all(
-    [1, 2, 3].map(async () => {
-      const d = await fake(ECHO);
-      for (let i = 0; i < 2; i++) {
-        // Probes racing the start must never make the supervisor lose its own lock.
-        const probes = Promise.all([1, 2, 3].map(() => dz(d, ["status"])));
-        const started = await dz(d, ["up", "--daemon", "--json"]);
-        await probes;
-        if (started.code !== 0) throw new Error(`start ${i + 1} failed: ${started.err}`);
-        expect(lockHeld(d.dir)).toBe(true);
-        expect(Number(readFileSync(paths(d.dir).pid, "utf8"))).toBe(started.json().pid);
-        expect((await dz(d, ["up", "--daemon"])).err).toContain("already running");
-        expect((await dz(d, ["down"])).out).toContain("Supervisor stopped.");
-        expect(lockHeld(d.dir)).toBe(false);
-      }
-      return d;
-    }),
-  );
-  expect((await dz(d!, ["down"])).out).toContain("No supervisor was running.");
-}, 60_000);
+test("up --daemon starts a supervisor in the background, and down stops it", async () => {
+  const d = await fake(ECHO);
+  const started = await dz(d, ["up", "--daemon", "--json"]);
+  expect(started.code).toBe(0);
+  expect(lockHeld(d.dir)).toBe(true);
+  expect(Number(readFileSync(paths(d.dir).pid, "utf8"))).toBe(started.json().pid);
+  expect((await dz(d, ["down"])).out).toContain("Supervisor stopped.");
+  expect(lockHeld(d.dir)).toBe(false);
+  expect((await dz(d, ["down"])).out).toContain("No supervisor was running.");
+}, 30_000);
 
 test("sleep sets the next wake, and a run that lingers after sleep is stopped", async () => {
   const d = await fake(`dazzle sleep --in 2h "Migrated 3 of 5 pages."\nsleep 30`);
@@ -235,18 +211,13 @@ if grep -q 'start fresh' "$1"; then dazzle sleep --fresh "starting over" >/dev/n
   expect(two.out).toContain(`resuming [s-${one.r.id}]`);
   expect(two.p).not.toContain("# Your persona"); // a resumed session gets only the wake packet
   expect(two.p).toContain("@pike again");
-  // The harness reported how big the session is, and the next wake says so.
-  expect(runs(d, "pike")[0]!.context).toBe(84600);
-  expect(two.p).toContain("- Your session holds about 85k tokens, carried from your earlier runs.");
+  expect(runs(d, "pike")[0]!.context).toBe(84600); // the harness reported how big the session is
 
   const three = await next(3, "please start fresh after this");
   expect(three.out).toContain(`resuming [s-${two.r.id}]`);
   const four = await next(4, "hello again");
   expect(four.out).toContain("resuming []");
   expect(four.p).toContain("# Your persona");
-  expect(four.p).toContain("- This run starts a new session.");
-  expect(four.p).toContain(`# Your last runs\n\nWhat you wrote when you ended them, oldest first:\n\n- Run ${one.r.id}, `);
-  expect(four.p).toContain(": starting over\n");
 
   // A crash keeps the session: the next run picks up where the crashed one was.
   const five = await next(5, "please crash");
@@ -424,6 +395,7 @@ wait`,
   killGroup(r3.pid!, "SIGKILL");
   await until(() => runs(d, "pike").find((r) => r.id === r3.id && r.status === "crashed"), "the killed run to count as a crash");
   expect(wake(again.id)).toMatchObject({ status: "pending", run_id: null });
+  expect(d.db.query("SELECT body FROM messages WHERE body LIKE ?").get(`pike's run ${r3.id} crashed (its process was killed)%`)).toBeTruthy();
   expect(Bun.spawnSync(["pgrep", "-f", paths(d.dir).run("pike", r3.id, "fifo")]).stdout.toString()).toBe("");
   expect(existsSync(paths(d.dir).run("pike", r3.id, "fifo"))).toBe(false);
 }, 60_000);

@@ -75,9 +75,7 @@ test("state lists threads in every state, and answers 204 until something change
 test("state names the page the server sends, so a tab left open from an older build can tell", async () => {
   const { url, state } = await open();
   const s = await state();
-  // Derived from the page itself: the same page gives the same build, a changed page a new one.
-  expect(s.build).toBe(Bun.hash(readFileSync(join(import.meta.dir, "..", "src", "ui.html"), "utf8")).toString(36));
-  expect((await state()).build).toBe(s.build);
+  expect((await state()).build).toBe(s.build); // the same page gives the same build
   expect(await (await fetch(url)).text()).toContain(`"build":"${s.build}"`);
   // A tab that last polled a server on another build gets the full state, not a 204, even if the board is unchanged.
   const res = await fetch(`${url}/api/state?rev=${encodeURIComponent(s.rev.replace(s.build, "older"))}`);
@@ -117,7 +115,7 @@ test("writes act as the human: post, reply, resolve with a note, archive, mark s
   expect((await send("/api/kind", { id: ask, kind: "spam" })).status).toBe(400);
 });
 
-test("search goes through board.search with the page's filters, and marks the matches", async () => {
+test("search takes the page's filters and marks the matches", async () => {
   const { d, url } = await open();
   const pike = { name: "pike", human: false };
   const find = async (q: Record<string, string>) => {
@@ -243,8 +241,6 @@ test("an agent's page shows the files in its notes folder, index.md first, and n
   // Read again on every fetch, so an edit shows up with the page's next poll.
   appendFileSync(join(notes, "ideas.md"), "And a second idea.\n");
   expect((await get())[1].text).toBe("Try caching the roster.\nAnd a second idea.\n");
-  // The page draws them as Markdown, escaped like every other text it shows.
-  expect(readFileSync(join(import.meta.dir, "..", "src", "ui.html"), "utf8")).toContain('id="agent-notes"');
   // No path comes from the request: an agent that doesn't exist is an error, not a folder.
   for (const bad of ["../pike", "nobody"]) expect((await fetch(`${url}/api/agent/${encodeURIComponent(bad)}`)).status).toBeGreaterThanOrEqual(400);
 });

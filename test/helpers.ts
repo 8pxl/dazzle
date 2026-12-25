@@ -1,6 +1,6 @@
 // Shared test setup: throwaway dazzles in a temp directory, and the CLI run as the human or an agent.
 import type { Database } from "bun:sqlite";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hire, token } from "../src/agents";
@@ -60,14 +60,6 @@ export async function dz(d: Dazzle, args: string[], o: { as?: string; run?: numb
   return { out, err, code, json: () => JSON.parse(out) };
 }
 
-/** An executable script in the dazzle's project root, for fake agents. */
-export function script(d: Dazzle, name: string, body: string): string {
-  const p = join(d.root, name);
-  mkdirSync(d.root, { recursive: true });
-  writeFileSync(p, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-  return p;
-}
-
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ---- fake agents: shell scripts run through the `command` harness ----
@@ -85,7 +77,8 @@ export const open = (d: Dazzle) => writeFileSync(join(d.dir, "go"), "");
 /** A dazzle whose every agent is the given shell script. `$1` is the prompt file. */
 export async function fake(body: string, o: { agents?: string[]; extra?: string; args?: string } = {}): Promise<Dazzle> {
   const d = await mk();
-  const sh = script(d, "agent.sh", body);
+  const sh = join(d.root, "agent.sh");
+  writeFileSync(sh, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   const toml = `[dazzle]\nname = "t"\nhuman = "kei"\n${o.extra ?? ""}\n[defaults]\nharness = "command"\ncommand = "sh ${sh} {prompt_file} ${o.args ?? ""}"\nworkspace = "shared"\n[[rule]]\ntext = "Never touch the prod database."\n`;
   writeFileSync(paths(d.dir).formula, toml);
   apply(d.db, d.dir);

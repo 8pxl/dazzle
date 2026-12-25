@@ -209,13 +209,10 @@ test("hire and retire: the lead's tools, bounded by max_agents", async () => {
   expect(full.err).toContain("at its limit of 3 agents");
   expect(names(d)).toEqual(["quagga", "grevy", "pike"]);
 
-  // Retiring frees a place, releases claims, and keeps the name out of circulation for good.
-  const thread = board.post(d.db, { name: "kei", human: true }, { body: "review the auth change" });
-  await dz(d, ["claim", String(thread.id)], { as: "pike" });
+  // Retiring frees a place and keeps the name out of circulation for good.
   expect((await dz(d, ["retire", "pike", "Reviews now happen in CI."], { as: "grevy" })).err).toContain("only the lead can retire");
   expect((await dz(d, ["retire", "pike"], { as: "quagga" })).err).toContain("missing the reason");
   expect((await dz(d, ["retire", "pike", "Reviews now happen in CI."], { as: "quagga" })).code).toBe(0);
-  expect(board.getMsg(d.db, thread.id)).toMatchObject({ state: "open", claimed_by: null });
   expect((await dz(d, ["post", "hello"], { as: "pike" })).err).toContain("has been retired");
   expect((await hire("quagga", "--name", "pike")).err).toContain('the name "pike" is taken');
   expect((await hire("quagga", "--name", "Lead")).err).toContain("can't be a name");

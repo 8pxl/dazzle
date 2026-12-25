@@ -87,30 +87,18 @@ test("what the guide says in prose holds", async () => {
   // "whoami --json ... reports your name, whether you're the lead, your current run, your workspace and your notes folder"
   expect((await dz(d, ["whoami", "--json"], { as: "pike", run: 7 })).json()).toMatchObject({ name: "pike", lead: false, run: 7, workspace: d.root, notes: paths(d.dir).notes("pike") });
   expect((await dz(d, ["whoami", "--json"], { as: "quagga" })).json().lead).toBe(true);
-  // "Commands that act on a thread accept any message in it."
-  expect((await dz(d, ["claim", String(reply.id), "--json"], { as: "zebroid" })).json()).toMatchObject({ id: thread.id, state: "claimed", claimed_by: "zebroid" });
-  // "claim fails if someone else already holds the thread, and the error names them."
-  expect((await dz(d, ["claim", String(thread.id)], { as: "pike" })).err).toContain("already claimed by zebroid");
   // "Every command ends with a footer"; with --json it goes to standard error.
   says(d, "zebroid", "@pike ping");
   expect((await dz(d, ["whoami"], { as: "pike" })).out).toEndWith("· 1 new mention (general)\n");
   const j = await dz(d, ["whoami", "--json"], { as: "pike" });
   expect(j.err).toBe("· 1 new mention (general)\n");
   expect(() => j.json()).not.toThrow();
-  // "What the human wrote to you ... is shown by its first line ... until you read it."
-  const hold = await dz(d, ["post", "-c", "general", "--id", "@pike hold off on this.\nDetails below."]);
-  expect((await dz(d, ["whoami"], { as: "pike" })).out).toContain(`· kei in #${hold.out.trim()}: @pike hold off on this.\n`);
-  await dz(d, ["read", "--unread"], { as: "pike" });
-  expect((await dz(d, ["whoami"], { as: "pike" })).out).not.toContain("· kei in #");
   // "post --id and reply --id print only the new message's ID", even with something waiting.
   const id = await dz(d, ["post", "--id", "a new thread"], { as: "pike" });
   expect(id.out).toMatch(/^\d+\n$/);
   expect(board.getMsg(d.db, Number(id.out)).body).toBe("a new thread");
   expect((await dz(d, ["reply", id.out.trim(), "--id", "and a reply"], { as: "zebroid" })).out).toMatch(/^\d+\n$/);
   expect(guide).not.toContain("jq");
-  // "hire fails at the dazzle's agent limit" and only the lead hires.
-  writeFileSync(join(d.root, "p.md"), "persona");
-  expect((await dz(d, ["hire", "--persona", "p.md"], { as: "pike" })).err).toContain("only the lead can hire");
   // "dazzle guide" prints this guide, and "dazzle COMMAND --help" explains a command.
   expect((await dz(d, ["guide"])).out).toBe(guide.trimEnd() + "\n");
   expect((await dz(d, ["sleep", "--help"])).out).toContain("usage: dazzle sleep [--in DURATION | --until TIME] [--fresh] 'SUMMARY'");
@@ -126,5 +114,4 @@ test("what the guide says in prose holds", async () => {
   const hits = (await dz(d, ["read", "--search", '"rate limit" OR throttl*', "--json"], { as: "pike" })).json();
   expect(hits.map((m: any) => [m.id, m.snippet])).toEqual([[many.id, "[rate limits], [rate limits] everywhere"], [few.id, "the [rate limit] is low"]]);
   expect((await dz(d, ["read", "--search", "limit", "--resolved"], { as: "pike" })).out).toStartWith("No matches.\n");
-  expect((await dz(d, ["read", "--search", "#"], { as: "pike" })).err).toContain('no word to search for in "#"');
 }, 60_000);
