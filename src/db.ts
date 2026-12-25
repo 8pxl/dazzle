@@ -55,6 +55,15 @@ const MIGRATIONS = [
   );
   CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
   `,
+  // Tags label a thread, so they sit beside messages rather than in them: adding one changes no message.
+  `
+  CREATE TABLE tags (
+    thread_id INTEGER NOT NULL,                 -- id of the thread's first message
+    tag TEXT NOT NULL,
+    PRIMARY KEY (thread_id, tag)
+  ) WITHOUT ROWID;
+  CREATE INDEX tags_tag ON tags(tag);
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

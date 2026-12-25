@@ -17,6 +17,7 @@ export type Msg = {
   created_at: string;
   state: string | null; // the thread's state, on every message of the thread
   claimed_by: string | null;
+  tags: string[]; // the thread's tags, in order, on every message of the thread
   replies?: number; // in thread lists only, with the two below
   last_id?: number;
   last_at?: string;
@@ -41,10 +42,19 @@ export function team(db: Database): Team {
 
 // A message `m` with its thread's first message `r`, which carries the thread's state.
 const COLUMNS = `SELECT m.id, m.thread_id, m.channel, m.author, m.body, m.reply_to, m.kind, m.mentions, m.created_at,
-  r.state, r.claimed_by`;
+  r.state, r.claimed_by, (SELECT json_group_array(tag) FROM (SELECT tag FROM tags t WHERE t.thread_id = r.id ORDER BY tag)) AS tags`;
 const JOIN = "messages m JOIN messages r ON r.id = m.thread_id";
 const SELECT = `${COLUMNS} FROM ${JOIN}`;
-const row = (r: any): Msg => ({ ...r, mentions: JSON.parse(r.mentions) });
+const row = (r: any): Msg => ({ ...r, mentions: JSON.parse(r.mentions), tags: JSON.parse(r.tags) });
+
+/** A tag as stored: lowercase, spaces as hyphens, a word of letters, digits, - and _. */
+export function cleanTag(s: string): string {
+  const t = s.trim().toLowerCase().replace(/\s+/g, "-");
+  return /^[\p{L}\p{N}][\p{L}\p{N}_-]{0,39}$/u.test(t) ? t : fail(`"${s}" can't be a tag: use one word of letters, digits, - and _`);
+}
+
+/** Tags written as "bug, web app", one or more separated by commas. */
+export const tagList = (s: string) => [...new Set(s.split(",").filter((t) => t.trim()).map(cleanTag))];
 
 export function getMsg(db: Database, id: number): Msg {
   const r = Number.isInteger(id) ? db.query(`${SELECT} WHERE m.id = ?`).get(id) : null;
@@ -88,7 +98,7 @@ export function notice(db: Database, channel: string, body: string, wake: string
 export const log = (db: Database, body: string, wake: string[] = []) => notice(db, "log", body, wake);
 
 /** Post a message or a reply, record its mentions and enqueue the wakes it causes. */
-export function post(db: Database, who: Who, o: { channel?: string; body: string; replyTo?: number }): Msg & { unknown: string[] } {
+export function post(db: Database, who: Who, o: { channel?: string; body: string; replyTo?: number; tags?: string[] }): Msg & { unknown: string[] } {
   const body = o.body.trim();
   if (!body) fail("the message is empty");
   return db
@@ -103,6 +113,7 @@ export function post(db: Database, who: Who, o: { channel?: string; body: string
       );
       const id = Number(lastInsertRowid);
       if (!parent) db.run("UPDATE messages SET thread_id = id WHERE id = ?", [id]);
+      if (!parent) for (const tag of o.tags ?? []) db.run("INSERT OR IGNORE INTO tags (thread_id, tag) VALUES (?, ?)", [id, cleanTag(tag)]);
 
       // Who this wakes, and why. A later reason replaces an earlier one for the same person.
       const wakes = new Map<string, string>();
@@ -199,11 +210,28 @@ export function archive(db: Database, who: Who, id: number, undo = false): Msg {
   });
 }
 
+/** Add tags to the thread containing `id`, or remove them. What changed is recorded in `log`. */
+export function tag(db: Database, who: Who, id: number, tags: string[], remove = false): Msg {
+  const words = [...new Set(tags.map(cleanTag))];
+  if (!words.length) fail("name at least one tag");
+  return db
+    .transaction(() => {
+      const root = getMsg(db, getMsg(db, id).thread_id);
+      if (root.state === null) fail(`#${root.id} is a log entry, not a thread`);
+      const sql = remove ? "DELETE FROM tags WHERE thread_id = ? AND tag = ?" : "INSERT OR IGNORE INTO tags (thread_id, tag) VALUES (?, ?)";
+      const changed = words.filter((w) => db.run(sql, [root.id, w]).changes);
+      if (changed.length) log(db, `${who.name} ${remove ? "untagged" : "tagged"} ${title(root)}: ${changed.join(", ")}`);
+      return getMsg(db, root.id);
+    })
+    .immediate();
+}
+
 /** A message as text: a header line, then the body indented. */
 export function fmtMsg(m: Msg & { new?: boolean; why?: string }): string {
   const head = [`#${m.id} ${m.channel}`, m.author, fmtTime(m.created_at)];
   if (m.reply_to) head.push(`re #${m.reply_to}`);
   else if (m.state) head.push(m.state === "claimed" ? `claimed by ${m.claimed_by}` : m.state);
+  if (!m.reply_to && m.tags?.length) head.push(`tagged ${m.tags.join(", ")}`);
   if (m.replies !== undefined) head.push(`${m.replies} ${m.replies === 1 ? "reply" : "replies"}`);
   if (m.new) head.push("new");
   if (m.why) head.push(m.why);
@@ -222,6 +250,7 @@ export type Filter = {
   // "any" is every thread, which leaves out log entries.
   state?: "open" | "claimed" | "mine" | "resolved" | "archived" | "any";
   all?: boolean; // include archived threads
+  tag?: string; // only messages in threads with this tag
   limit?: number;
 };
 
@@ -235,6 +264,7 @@ function conditions(db: Database, who: Who, f: Filter, searching: boolean): { wh
   else if (!f.all && f.state !== "archived") and("r.state IS NOT 'archived'");
   if (f.unread) and("m.author != ? AND m.id > coalesce((SELECT last_id FROM cursors c WHERE c.agent = ? AND c.channel = m.channel), 0)", who.name, key(who));
   if (f.from) and("m.author = ?", f.from.replace(/^@/, "").toLowerCase());
+  if (f.tag) and("EXISTS (SELECT 1 FROM tags t WHERE t.thread_id = m.thread_id AND t.tag = ?)", cleanTag(f.tag));
   if (f.since) and("m.created_at >= ?", f.since);
   if (f.state && !searching) and("m.id = m.thread_id");
   if (f.state && f.state !== "mine" && f.state !== "any") and("r.state = ?", f.state);
@@ -261,7 +291,7 @@ export function read(db: Database, who: Who, f: Filter): { msgs: Msg[]; more: nu
          (SELECT max(x.id) FROM messages x WHERE x.thread_id = m.id) AS last_id,
          (SELECT x.created_at FROM messages x WHERE x.thread_id = m.id ORDER BY x.id DESC LIMIT 1) AS last_at`
     : "";
-  const msgs = (db.query(`${SELECT.replace(" FROM", `${threads} FROM`)} ${cond} ORDER BY ${f.state ? "last_id" : "m.id"} ${order} LIMIT ?`).all(...args, limit) as any[]).map(row);
+  const msgs = (db.query(`${COLUMNS}${threads} FROM ${JOIN} ${cond} ORDER BY ${f.state ? "last_id" : "m.id"} ${order} LIMIT ?`).all(...args, limit) as any[]).map(row);
   if (!f.unread) msgs.reverse();
   return { msgs, more: n - msgs.length };
 }
@@ -341,7 +371,7 @@ export function inbox(db: Database, all: boolean, limit = 50): (Msg & { new: boo
   const group = (where: string, update: boolean) =>
     (db
       .query(
-        `${SELECT.replace(" FROM", ", EXISTS (SELECT 1 FROM wakes w WHERE w.agent = 'human' AND w.status = 'pending' AND w.source_msg = m.id) AS new FROM")}
+        `${COLUMNS}, EXISTS (SELECT 1 FROM wakes w WHERE w.agent = 'human' AND w.status = 'pending' AND w.source_msg = m.id) AS new FROM ${JOIN}
          WHERE ${where} AND m.author != ? ${all ? "" : "AND r.state IN ('open', 'claimed')"} ORDER BY m.id DESC LIMIT ?`,
       )
       .all(team(db).human, limit) as any[])

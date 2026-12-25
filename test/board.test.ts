@@ -282,3 +282,34 @@ test("the inbox: questions first, then updates, each with its own limit", async 
   board.archive(d.db, human, mention.id);
   expect((await dz(d, ["inbox"])).out).toContain("Questions\nNothing is waiting on you.\n\nUpdates\n#");
 });
+
+test("tags label a thread: set when posting, added and removed later, logged, and narrow read and search", async () => {
+  const d = await mk({ agents: ["pike"] });
+  const posted = await dz(d, ["post", "--tag", "bug, Web App", "--json", "The inbox header is missing."], { as: "pike" });
+  const id = posted.json().id;
+  expect(posted.json().tags).toEqual(["bug", "web-app"]);
+  expect((await dz(d, ["post", "--tag", "bug", "Unrelated: the log is slow."], { as: "pike" })).out).toContain("Tagged: bug.");
+  const reply = board.post(d.db, as("pike"), { replyTo: id, body: "Found it." });
+  expect(reply.tags).toEqual(["bug", "web-app"]); // every message of the thread carries the thread's tags
+
+  // Tag through any message of the thread; adding a tag it has is no change.
+  expect((await dz(d, ["tag", String(reply.id), "needs-me", "bug"])).out).toBe(`#${id} is tagged bug, needs-me, web-app.\n`);
+  expect((await dz(d, ["tag", String(id), "bug", "--remove"], { as: "pike" })).out).toContain(`#${id} is tagged needs-me, web-app.`);
+  const logged = (d.db.query("SELECT body FROM messages WHERE channel = 'log' AND body LIKE '%tagged #%' ORDER BY id").all() as { body: string }[]).map((r) => r.body);
+  expect(logged).toEqual([`kei tagged #${id} "The inbox header is missing.": needs-me`, `pike untagged #${id} "The inbox header is missing.": bug`]);
+
+  // Only threads with the tag: as a thread list, as messages, and in a search.
+  const open = await dz(d, ["read", "--open", "--tag", "web-app"]);
+  expect(open.out).toContain(`#${id} general · pike`);
+  expect(open.out).toContain("tagged needs-me, web-app");
+  expect(open.out).not.toContain("the log is slow");
+  expect((await dz(d, ["read", "--tag", "web-app", "--json"])).json().map((m: board.Msg) => m.id)).toEqual([id, reply.id]);
+  expect((await dz(d, ["read", "--search", "the", "--tag", "bug", "--json"])).json().map((m: board.Msg) => m.body)).toEqual(["Unrelated: the log is slow."]);
+
+  // Tags are words; a log entry isn't a thread; the messages themselves never change.
+  expect((await dz(d, ["tag", String(id), "no/slashes"])).err).toContain(`"no/slashes" can't be a tag`);
+  expect((await dz(d, ["tag", String(id)])).err).toContain("name at least one tag");
+  const entry = (d.db.query("SELECT id FROM messages WHERE channel = 'log' ORDER BY id LIMIT 1").get() as { id: number }).id;
+  expect((await dz(d, ["tag", String(entry), "x"])).err).toContain("is a log entry, not a thread");
+  expect(board.getMsg(d.db, id).body).toBe("The inbox header is missing.");
+}, 30_000);

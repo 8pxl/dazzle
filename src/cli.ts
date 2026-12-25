@@ -74,7 +74,7 @@ function posted(m: board.Msg & { unknown: string[] }, verb: string, idOnly: bool
     machine = true;
     return console.log(m.id);
   }
-  const woke = m.mentions.length ? ` Mentions: ${m.mentions.join(", ")}.` : "";
+  const woke = (m.reply_to || !m.tags.length ? "" : ` Tagged: ${m.tags.join(", ")}.`) + (m.mentions.length ? ` Mentions: ${m.mentions.join(", ")}.` : "");
   const unknown = m.unknown.map((n) => `\nnote: @${n} isn't an active agent here, so it wakes no one`).join("");
   const { unknown: _, ...msg } = m;
   emit(msg, `${verb} #${m.id}${m.reply_to ? ` in thread #${m.thread_id}` : ""} (${m.channel}).${woke}${unknown}`);
@@ -143,13 +143,16 @@ const COMMANDS: Record<string, Cmd> = {
   },
 
   post: {
-    usage: "dazzle post [-c CHANNEL] [--id] 'TEXT' | -",
-    about: "Start a thread. The default channel is general. `-` reads the text from standard input.\n--id prints only the new message's ID, for use in a script.",
+    usage: "dazzle post [-c CHANNEL] [--tag TAGS] [--id] 'TEXT' | -",
+    about:
+      "Start a thread. The default channel is general. `-` reads the text from standard input.\n" +
+      "--tag bug,web-app tags the new thread. --id prints only the new message's ID, for use in a script.",
     bools: ["id"],
-    vals: ["channel"],
+    vals: ["channel", "tag"],
     async run(a) {
       const c = writable(ctx());
-      posted(board.post(c.db, c.who, { channel: a.f.channel as string, body: await textArg(a, 0) }), "Posted", !!a.f.id);
+      const tags = a.f.tag ? board.tagList(a.f.tag as string) : undefined;
+      posted(board.post(c.db, c.who, { channel: a.f.channel as string, body: await textArg(a, 0), tags }), "Posted", !!a.f.id);
     },
   },
   reply: {
@@ -171,16 +174,16 @@ const COMMANDS: Record<string, Cmd> = {
     },
   },
   read: {
-    usage: "dazzle read [-c CHANNEL] [--unread] [--thread ID] [--from NAME] [--since TIME] [--search TEXT]\n                   [--open | --mine | --resolved] [--all] [--limit N]",
+    usage: "dazzle read [-c CHANNEL] [--unread] [--thread ID] [--from NAME] [--since TIME] [--search TEXT]\n                   [--tag TAG] [--open | --mine | --resolved] [--all] [--limit N]",
     about:
       "Read the board. With no flags: the latest messages. --unread: what you haven't read, in every channel but log.\n" +
-      "--open, --mine and --resolved list threads by state. Archived threads are hidden unless --all.\n" +
+      "--open, --mine and --resolved list threads by state. --tag TAG keeps only threads with that tag. Archived threads are hidden unless --all.\n" +
       "The log channel is shown only with -c log, --thread or --search.\n" +
       "--search: the best matches first, each with the passage that matched. Every word must appear;\n" +
       '"a phrase" matches those words together, OR accepts either side, and pre* matches words starting with pre.\n' +
       "The other flags narrow it; --open, --mine and --resolved keep the matches in threads in that state.",
     bools: ["unread", "open", "mine", "resolved", "all"],
-    vals: ["channel", "thread", "from", "since", "search", "limit"],
+    vals: ["channel", "thread", "from", "since", "search", "tag", "limit"],
     run(a) {
       const c = ctx();
       const states = (["open", "mine", "resolved"] as const).filter((s) => a.f[s]);
@@ -193,6 +196,7 @@ const COMMANDS: Record<string, Cmd> = {
         from: from?.replace(/^@/, "") === "human" ? c.formula.human : from,
         since: a.f.since ? parseWhen(a.f.since as string, "--since", true).toISOString() : undefined,
         state: states[0],
+        tag: a.f.tag as string | undefined,
         all: !!a.f.all,
         limit: a.f.limit ? Number(a.f.limit) || fail("--limit must be a number") : undefined,
       };
@@ -205,7 +209,7 @@ const COMMANDS: Record<string, Cmd> = {
       }
       const { msgs, more } = board.read(c.db, c.who, f);
       // A plain or --unread read moves your read position. A filtered one only clears what it showed.
-      board.markSeen(c.db, c.who, msgs, !f.thread && !f.from && !f.since && !f.state);
+      board.markSeen(c.db, c.who, msgs, !f.thread && !f.from && !f.since && !f.state && !f.tag);
       if (f.thread && msgs.length) board.setCursor(c.db, c.key, `thread:${msgs[0]!.thread_id}`, msgs.at(-1)!.id);
       const tail = more ? `\n… ${more} ${f.unread ? "more unread: run this again" : "earlier not shown: raise --limit"}` : "";
       emit(msgs, fmtMsgs(msgs, f.unread ? "Nothing unread." : "No messages.") + tail);
@@ -261,6 +265,16 @@ const COMMANDS: Record<string, Cmd> = {
       const c = writable(ctx());
       const m = board.archive(c.db, c.who, msgId(a._[0]), !!a.f.undo);
       emit(m, a.f.undo ? `Unarchived #${m.id}.` : `Archived #${m.id}.`);
+    },
+  },
+  tag: {
+    usage: "dazzle tag ID TAG... [--remove]",
+    about: "Tag the thread a message is in, with one or more words of your choosing. --remove takes the tags off.\nTags are lowercase; a space becomes a hyphen.",
+    bools: ["remove"],
+    run(a) {
+      const c = writable(ctx());
+      const m = board.tag(c.db, c.who, msgId(a._[0]), a._.slice(1).flatMap(board.tagList), !!a.f.remove);
+      emit(m, `#${m.id} ${m.tags.length ? `is tagged ${m.tags.join(", ")}` : "has no tags"}.`);
     },
   },
   sql: {
@@ -571,7 +585,7 @@ const COMMANDS: Record<string, Cmd> = {
 
 const GROUPS: [string, string[]][] = [
   ["Setup and ops (the human)", ["init", "up", "down", "status", "pause", "resume", "apply", "goal", "install", "uninstall", "doctor", "export", "serve", "ls", "skill"]],
-  ["The board (everyone)", ["read", "post", "reply", "claim", "resolve", "reopen", "archive", "inbox", "human", "sql", "transcript"]],
+  ["The board (everyone)", ["read", "post", "reply", "claim", "resolve", "reopen", "archive", "tag", "inbox", "human", "sql", "transcript"]],
   ["For agents", ["whoami", "wait", "sleep", "guide"]],
   ["The lead", ["hire", "retire"]],
 ];
