@@ -16,16 +16,14 @@ import { buildPrompt, type Wake } from "./prompt";
 import { acceptGoal, goalState } from "./setup";
 import { now } from "./time";
 import type { Run } from "./transcript";
-import { consume, enqueue, spentToday } from "./wakes";
+import { consume, enqueue, type Pushed, pushable, spentToday } from "./wakes";
 
 const TICK_MS = Number(process.env.DAZZLE_TICK_MS) || 2000;
 /** How long a run may keep going after `dazzle sleep` before it is stopped. */
 const GRACE_MS = Number(process.env.DAZZLE_GRACE_MS) || 30_000;
 
-type Pushed = { id: number; author: string; channel: string; reply_to: number | null; body: string };
-
 /** A message pushed into a running agent's session. The tag at the start is how its echo is recognised. */
-export const pushedText = (m: Pushed, human: string) =>
+const pushedText = (m: Pushed, human: string) =>
   `[dazzle: message #${m.id}] From ${m.author === human ? "the human" : `${m.author}, the lead`}, in ${m.channel}${m.reply_to ? ` (a reply to #${m.reply_to})` : ""}, while you were working:\n\n${m.body}\n\nRead it now and act on it: it may change what you are doing. It counts as read; there is no need to fetch it again.`;
 
 /**
@@ -282,14 +280,7 @@ export class Supervisor {
     for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running' AND slept_at IS NULL").all() as Run[]) {
       const input = this.p.run(r.agent, r.id, "stdin"), adapter = ADAPTERS[r.harness];
       if (!adapter?.push || !existsSync(input)) continue;
-      const msgs = this.db
-        .query(
-          `SELECT w.id AS wake, m.id, m.author, m.channel, m.reply_to, m.body FROM wakes w JOIN messages m ON m.id = w.source_msg
-           WHERE w.agent = ? AND w.status = 'pending' AND w.run_id IS NULL AND w.due_at <= ? AND m.kind = 'post' AND (m.author = ? OR (m.author = ? AND m.author != w.agent))
-           ORDER BY m.id`,
-        )
-        .all(r.agent, now(), t.human, t.lead ?? "") as ({ wake: number } & Pushed)[];
-      for (const m of msgs) {
+      for (const m of pushable(this.db, r.agent, t.human, t.lead)) {
         if (!this.db.run("UPDATE wakes SET run_id = ? WHERE id = ? AND status = 'pending' AND run_id IS NULL", [r.id, m.wake]).changes) continue;
         appendFileSync(input, adapter.push.line(pushedText(m, t.human)) + "\n");
         this.say(`pushed #${m.id} to run ${r.id} (${r.agent})`);

@@ -43,6 +43,18 @@ export function fromHuman(db: Database, who: string, human: string): { id: numbe
     .all(human, who, now(), who, who) as { id: number; thread_id: number; body: string }[];
 }
 
+export type Pushed = { wake: number; run_id: number | null; id: number; author: string; channel: string; reply_to: number | null; body: string };
+
+/** What the human and the lead wrote that wakes `who`. A run that takes messages while it works is handed these. */
+export function pushable(db: Database, who: string, human: string, lead: string | null): Pushed[] {
+  return db
+    .query(
+      `SELECT w.id AS wake, w.run_id, m.id, m.author, m.channel, m.reply_to, m.body FROM wakes w JOIN messages m ON m.id = w.source_msg
+       WHERE w.agent = ? AND w.status = 'pending' AND w.due_at <= ? AND m.author IN (?, ?) ORDER BY m.id`,
+    )
+    .all(who, now(), human, lead ?? human) as Pushed[];
+}
+
 /** `who` has now seen these messages, so they no longer need to wake anyone. */
 export function consume(db: Database, who: string, msgIds: number[], runId: number | null = null): void {
   if (!msgIds.length) return;

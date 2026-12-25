@@ -377,6 +377,7 @@ wait`,
   writeFileSync(flag("hold"), "");
   const late = post(d.db, human, { body: "@pike one more thing: update the docs" });
   await until(() => wake(late.id).run_id === r1.id, "the late message to be pushed");
+  expect((await dz(d, ["whoami"], { as: "pike", run: r1.id })).out).not.toContain("one more thing"); // pushed, so not in the footer as well
   expect((await dz(d, ["sleep", "Switched to the old parser."], { as: "pike" })).code).toBe(0);
   rmSync(flag("hold"));
   await until(() => out(r1.id).includes("one more thing"), "the late message to be shown");

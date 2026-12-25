@@ -11,7 +11,7 @@ import { agentConf, appliedFormula, type Formula } from "./formula";
 import memberGuide from "./guide/member.md" with { type: "text" };
 import operatorGuide from "./guide/operator.md" with { type: "text" };
 import { duration, fmtDuration, fmtTime, parseWhen } from "./time";
-import { fromHuman, overBudget, setTimer, spentToday, waiting } from "./wakes";
+import { fromHuman, overBudget, pushable, setTimer, spentToday, waiting } from "./wakes";
 
 type Args = { _: string[]; f: Record<string, string | true> };
 type Cmd = { usage: string; about: string; bools?: string[]; vals?: string[]; run: (a: Args) => void | Promise<void> };
@@ -49,6 +49,13 @@ function writable(c: Ctx): Ctx {
 
 function humanOnly(c: Ctx, what: string): Ctx {
   return c.who.human ? c : fail(`only the human can run \`dazzle ${what}\``);
+}
+
+/** Is this an agent's run that takes messages while it works, and hasn't slept yet? The supervisor pushes only to such a run. */
+function live(c: Ctx): boolean {
+  const run = c.agent && c.who.run;
+  if (!run || !existsSync(paths(c.dir).run(c.agent!.name, run, "stdin"))) return false;
+  return !!c.db.query("SELECT 1 FROM runs WHERE id = ? AND status = 'running' AND slept_at IS NULL").get(run);
 }
 
 function emit(data: unknown, text: string): void {
@@ -660,8 +667,11 @@ async function main(): Promise<void> {
   // The human's own words, which an agent mustn't read past, are shown by their first line.
   if (!cached) return;
   const human = cached.formula.human;
-  const heard = cached.who.human ? [] : fromHuman(cached.db, cached.key, human);
-  const w = waiting(cached.db, cached.key, heard.map((m) => m.id));
+  // A run that takes messages while it works is handed the human's and the lead's there, so they
+  // reach it one way only and the footer leaves them out.
+  const pushed = live(cached) ? pushable(cached.db, cached.key, human, board.team(cached.db).lead).map((m) => m.id) : [];
+  const heard = cached.who.human ? [] : fromHuman(cached.db, cached.key, human).filter((m) => !pushed.includes(m.id));
+  const w = waiting(cached.db, cached.key, [...heard.map((m) => m.id), ...pushed]);
   const n = w.reduce((sum, r) => sum + r.n, 0);
   const lines = heard.map((m) => `· ${human} in #${m.thread_id}: ${m.body.trim().split("\n")[0]}`);
   if (n) lines.push(`· ${n} new ${n === 1 ? "mention" : "mentions"} (${w.map((r) => r.channel).join(", ")})${cached.who.human ? ": dazzle inbox" : ""}`);
