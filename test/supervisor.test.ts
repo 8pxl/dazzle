@@ -1,7 +1,8 @@
 // The supervisor, driven end to end with fake agents: small shell scripts run through the
 // `command` harness. No network and no LLM.
 import { afterAll, expect, test as serial } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { killGroup, roster } from "../src/agents";
 import { post } from "../src/board";
@@ -144,6 +145,36 @@ test("a second supervisor refuses to start", async () => {
   expect((await dz(d, ["down"])).out).toContain("Supervisor stopped.");
   expect(lockHeld(d.dir)).toBe(false);
   expect(existsSync(paths(d.dir).pid)).toBe(false);
+}, 30_000);
+
+// Alone, not alongside the others: on a loaded machine this test could hold its read past the second the supervisor waits.
+serial("a probe reading the lock at the instant a supervisor starts neither blocks it nor reports it running", async () => {
+  // Another process reads the lock file, as `status` does, and holds that read while the supervisor starts.
+  const d = await fake(ECHO);
+  mkdirSync(paths(d.dir).supervisor, { recursive: true });
+  const reader = new Database(paths(d.dir).lock);
+  reader.exec("BEGIN");
+  reader.query("SELECT count(*) FROM sqlite_master").get();
+  expect(lockHeld(d.dir)).toBe(false); // a read is not a supervisor
+  const s = up(d);
+  // Keep reading until the supervisor has the file open and is asking for the lock (Linux shows that in
+  // /proc), so the read is in its way; elsewhere, for most of the second the supervisor is willing to wait.
+  const proc = existsSync("/proc/self/fd");
+  const opened = () => {
+    try {
+      return readdirSync(`/proc/${s.pid}/fd`).some((fd) => readlinkSync(`/proc/${s.pid}/fd/${fd}`) === paths(d.dir).lock);
+    } catch {
+      return false; // a file it closed, or the whole process, went away while we looked
+    }
+  };
+  if (proc) await until(() => s.exitCode !== null || opened(), "the supervisor to open its lock");
+  await sleep(proc ? 100 : 900);
+  reader.exec("COMMIT");
+  reader.close();
+  await until(() => lockHeld(d.dir) || s.exitCode !== null, "the supervisor to take the lock or exit");
+  expect(s.exitCode).toBe(null);
+  expect(lockHeld(d.dir)).toBe(true);
+  expect((await dz(d, ["down"])).out).toContain("Supervisor stopped.");
 }, 30_000);
 
 test("up --daemon and down work every time, with status probing the lock throughout", async () => {

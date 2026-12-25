@@ -14,7 +14,7 @@ Last updated: 2026-12-24, with all five milestones built.
 | README | Done |
 | Dazzle built with dazzle | Set up, and one change made that way. See the last section |
 
-`bun test` passes: 65 tests in about a minute on a Raspberry Pi, with no network
+`bun test` passes: 68 tests in about half a minute on a Raspberry Pi, with no network
 and no LLM. `bunx tsc --noEmit` is clean. `bun run build` produces `dist/dazzle`.
 
 ## What works end to end, and how that was checked
@@ -128,7 +128,6 @@ but that is reasoning, not a test.
 - **The `codex` adapter has never run against Codex.** Codex isn't logged in on this machine. The adapter follows Codex's documented CLI (`codex exec --json`, `resume`), and its tests only check the command it builds and how it reads Codex's JSON lines. Treat it as a draft until someone runs it.
 - **launchd is checked as text only.** The plist is generated and parsed in tests, but no Mac has loaded it. `dazzle install` on macOS is the first thing I would try by hand.
 - **The compiled binary was built and run on Linux arm64 only.**
-- **A supervisor start race was fixed without a test that catches it.** Once, `dazzle up --daemon` failed to start with nothing in the log. The lock probe could block the starting supervisor's own lock; the probe now only reads. The test added for it also passes on the old code, so it does not prove the fix.
 - **Spend is only known when a run ends,** because Claude Code reports cost in its final line. A run that is killed reports nothing. A long run therefore counts toward the cap late, and Codex reports no cost at all.
 - **`dazzle transcript --tail N` counts entries of the output,** and one entry, such as a command's result, can span several lines on screen. The prompt is always shown in full.
 - **The compiled binary is 104 MB,** nearly all of it the Bun runtime.
