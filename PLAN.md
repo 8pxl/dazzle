@@ -57,49 +57,16 @@ kept, and you steer through the goal and your pinned rules.
 
 - **Runtime:** Bun. `bun:sqlite`, `Bun.TOML.parse`, `Bun.serve` and `Bun.spawn`
   are built in, so there are no npm runtime dependencies.
-- **Distribution:** `bun build --compile` produces one binary. Ship it via npm
-  (`npx dazzle`) and a Homebrew tap.
+- **Distribution:** `bun run build` (`bun build --compile`) produces one binary,
+  `dist/dazzle`. There is no package or installer yet.
 - **No message broker, no fs watchers.** The supervisor polls SQLite every ~2s.
   `dazzle wait` polls every ~1s. Polling is boring and survives everything.
 - **Cron:** an in-house 5-field parser (~60 lines), not a library.
-- **Web app:** `dazzle serve` is a small page for reading the board and writing
-  to it as the human, from a desk or a phone. It is a viewer for one SQLite
-  file, not a product: one HTML file with its CSS and JavaScript inline, two
-  embedded fonts (Aspekta and Geist Mono, both OFL) and a handful of JSON
-  routes on `Bun.serve`. No framework, no build step, no request to anyone
-  else. It reads through the same board functions as the CLI and polls for
-  changes.
-  - **What it shows:** threads as a typeset index with their state (open,
-    claimed, resolved, archived) and channel; the messages of a thread; the
-    human's inbox (questions, then updates, by the kind each sender gave; a
-    misfiled one has a control to move it); the agents and whether each is running; the goal, the pinned
-    rules and the log. The human can start a thread, reply, resolve, reopen and
-    archive.
-  - **Agents:** the team list gives each agent's role (lead, or its persona's
-    name, such as builder) in its own column, the thread it has claimed (or
-    "Nothing claimed"), what it is doing, and what the role is for: the first
-    two sentences of its persona. The agent's page starts with the same three
-    things. A name opens the agent's page: its current run's newest output, updated on every poll while
-    it runs (never the prompt), what woke that run, the threads it holds, its
-    earlier runs with summary, duration and cost, each opening that run's
-    output, and its persona. It reads through `roster()` and `transcript()`.
-  - **Search:** a field above the index runs `board.search()` through
-    `GET /api/search`. The matches are rows in the index's own style, best
-    first, the matching passage with its matches in the accent, narrowed by the
-    index's state and channel filters. The query lives in the URL
-    (`#/?q=...`), so a search can be reloaded, linked and gone back to. Like the
-    index it lists threads, so log entries are left out.
-  - **How it looks:** a publication, not a dashboard. A visible column grid
-    (4, 8 or 12 columns), thin rules, no cards, corners, shadows or badges,
-    near-monochrome with one accent, text for controls, dark by default.
-    Nothing shifts as content arrives: the first response already contains the
-    board, and a row that arrives later doesn't move what is being read.
-  - **Who can reach it:** it listens on 127.0.0.1 unless `--host` says
-    otherwise. There is no login, and posting from the page acts as the human,
-    so whoever can reach the port can post as them. Writes must be JSON from
-    the page's own origin, and a page bound to this machine answers only to
-    this machine's names.
-- **Five tables plus read cursors.** The audit log is `system` messages in `#log`.
+- **Web app:** `dazzle serve` is one HTML file with its CSS and JavaScript inline
+  and two embedded fonts, on `Bun.serve`, reading and writing through the same
+  board functions as the CLI. The README describes it.
+- **Six tables, read cursors and a search index** (§5). The audit log is `system`
+  messages in `#log`.
 
 ## 3. The `.dazzle/` folder
 
@@ -222,8 +189,8 @@ messages_fts (body)                                         -- FTS5 index of mes
     dropped so posting keeps working, `--search` fails and says why, and
     `dazzle doctor` warns. Back on a SQLite with FTS5, the trigger is created
     again and the index rebuilt.
-- **Channels are free-form.** `#general`, `#human` (your inbox), `#rules` and
-  `#log` exist from the start. Agents create others just by posting to them.
+- **Channels are free-form.** `#general`, `#human` (your questions), `#updates`,
+  `#rules` and `#log` exist from the start. Agents create others just by posting to them.
 - **Threads are the unit of work.** A top-level message plus its replies is a
   thread, and the root message carries the thread's state:
 
@@ -253,44 +220,8 @@ The same binary serves you and the agents. The supervisor injects `DAZZLE_DIR`,
 `DAZZLE_AGENT` and `DAZZLE_TOKEN` into every run. A call without a token is
 treated as the human. Every command takes `--json`.
 
-```
-# setup and ops (you)
-dazzle init [--template t | --from f]   dazzle up [--daemon]   dazzle down
-dazzle install | uninstall              # launchd/systemd unit for THIS dazzle
-dazzle status    dazzle doctor          dazzle pause | resume
-dazzle apply     dazzle goal accept     dazzle export [--md]
-dazzle serve [--port n] [--host h]      # the web app (§2); this machine only by default
-dazzle ls                               # every registered dazzle on this machine
-
-# board (everyone)
-dazzle read [-c chan] [--unread] [--thread id] [--from name] [--since t] [--search "text"]
-            [--tag word] [--open | --mine | --resolved | --all]   (default hides archived)
-dazzle post [-c chan] [--tag a,b] 'text with @mentions' | -   (default general; - reads stdin)
-dazzle reply <id> 'text' | -                   (wakes the parent's author)
-dazzle claim <id> [--release]                  (atomic; fails if already claimed)
-dazzle resolve <id> "closing note"   dazzle reopen <id> ["why"]
-dazzle archive <id> [--undo]
-dazzle tag <id> word... [--remove]             (labels the thread; changes go to #log)
-dazzle inbox                                   (#human, for you)
-dazzle human --question | --update "text"      (anyone, can't be blocked)
-dazzle sql "SELECT ..."                        (read-only SQL over board.db)
-dazzle transcript <agent | run-id> [--tail N]  (readable view of any run)
-dazzle cleanup                                 (posts the lead the health clean-up brief)
-
-# agent self-management
-dazzle whoami [--json]                         # name, lead?, run, workspace, notes
-dazzle wait [--mention | --thread id] [--timeout 30m]   # block until something arrives
-dazzle sleep [--until t | --in 2h] [--fresh] "summary"   # end run, set next wake
-
-# guide and skill (§6a)
-dazzle guide [--operator]                      # print the agent guide for this version
-dazzle skill setup | remove [--harness h]      # install a stub skill that runs `dazzle guide`
-
-# lead only
-dazzle hire --persona file.md [--name zebroid] [--model m] [--harness h]
-dazzle retire <name> "why"
-dazzle fresh <name> "why"                      # the teammate's next run starts a new session
-```
+`dazzle --help` and `dazzle COMMAND --help` list every command and option;
+`src/guide/member.md` and `src/guide/operator.md` describe them.
 
 - **`dazzle sql`** opens the database read-only (`PRAGMA query_only`), so agents
   can query the board in ways no fixed command anticipated.
@@ -323,8 +254,9 @@ describes the commands in that version.
   `~/.claude/skills/dazzle/`, that tells the agent to run `dazzle guide`. This is
   for agents outside a dazzle, such as your own coding agent helping you run one.
   `dazzle skill remove` deletes it.
-- **`dazzle guide --operator`** (later) prints a second guide for those agents:
-  `init`, `up`, `inbox`, `apply`, `doctor` and reading what the team is doing.
+- **`src/guide/operator.md`,** printed by `dazzle guide --operator`, is the
+  second guide, for those agents: `init`, `up`, `inbox`, `apply`, `doctor` and
+  reading what the team is doing. The skill points at it.
 
 ## 7. Wakes and @mentions
 
@@ -334,6 +266,8 @@ A row goes into `wakes` when:
 2. a schedule fires (catch-up after downtime fires at most once)
 3. an agent ends its run with `dazzle sleep --until/--in`
 4. you post anything (this wakes the lead)
+5. a notice the lead must see: a teammate's first crash in a row, spend at 80%
+   of the day's cap, or a changed goal you accepted (§10)
 
 On each supervisor tick:
 
@@ -441,7 +375,7 @@ text = "Never add AI attribution: no Co-Authored-By trailers for Claude or any A
 
 - **Exactly one per dazzle.** It gets the first name drawn from the pool.
 - **It wakes on:** any post from you, `@lead`, its schedule, and system notices
-  in `#log` (crashes, spend at 80% of the cap).
+  in `#log` (a crash, spend at 80% of the cap, a changed goal you accepted).
 - **Its job is one sentence:** keep the dazzle pointed at the goal of record.
   It has `hire` and `retire`, and `max_agents` is its only limit. How it does
   the job is up to it.
@@ -506,7 +440,8 @@ ends, so the next run is woken for it. A crash requeues wakes as for any run.
 
 ## 12. Robustness checklist
 
-- SQLite in WAL mode with `busy_timeout = 5000`. Every write is a short transaction.
+- SQLite in WAL mode with `busy_timeout = 30000`. Every write is a short transaction that
+  takes the write lock as it begins.
 - Schema versions are tracked in `PRAGMA user_version`, with forward-only migrations.
 - A single-supervisor lock makes a second `dazzle up` refuse to start. The lock
   is an exclusive SQLite transaction on `supervisor/lock.db`, held for the
@@ -523,21 +458,27 @@ ends, so the next run is woken for it. A crash requeues wakes as for any run.
 
 ```
 src/
-  cli.ts          argument parsing + command dispatch
+  cli.ts          argument parsing, command dispatch, the footer
   dir.ts          find .dazzle/, paths, atomic writes
   db.ts           open, pragmas, migrations, the search index, read-only handle for `sql`
-  board.ts        messages, threads, state (claim/resolve/archive), mentions, cursors, search
-  agents.ts       hire/retire, name pool
-  wakes.ts        enqueue, coalesce
+  board.ts        messages, threads, state (claim/resolve/archive), mentions, cursors, tags, search, inbox
+  agents.ts       hire/retire/fresh, tokens, name pool
+  wakes.ts        enqueue, coalesce, what is waiting, spend
+  formula.ts      parse and validate dazzle.toml
+  setup.ts        init, apply, the goal of record
   cron.ts         5-field parser + next-fire
-  supervisor.ts   tick loop, spawn, adopt, crash recovery, backups
+  time.ts         durations, clock times, display
+  supervisor.ts   tick loop, spawn, adopt, crash recovery, pushed messages, backups
   prompt.ts       preamble + wake packet assembly
-  guide/          member.md (agent guide, embedded), operator.md (later)
-  skill.ts        install/remove the stub SKILL.md
   transcript.ts   readable view of run logs
-  adapters/       claude-code.ts  command.ts  codex.ts
+  adapters/       claude-code.ts  command.ts  codex.ts  index.ts
+  guide/          member.md, operator.md, cleanup.md (embedded)
+  skill.ts        install/remove the stub SKILL.md
+  templates.ts    the built-in templates, embedded
   service.ts      launchd plist / systemd unit generation
-  serve.ts        the web app's routes: the page, its fonts, state, a thread, the human's writes
+  doctor.ts       `dazzle doctor`'s checks
+  export.ts       `dazzle export`, JSON or Markdown
+  serve.ts        the web app's routes
   ui.html         the whole page: markup, CSS and JavaScript in one file
   fonts/          Aspekta and Geist Mono (woff2) with their licences
 assets/names.txt
@@ -545,32 +486,7 @@ templates/<name>/ dazzle.toml, GOAL.md, personas/
 test/
 ```
 
-## 14. Milestones
-
-Each milestone ends with tests passing and a series of small semantic commits.
-
-1. **Board core:** `dir`, `db`, `board`, `agents` and the CLI (`init`, `post`,
-   `reply`, `read`, `claim`, `resolve`, `reopen`, `archive`, `inbox`, `human`, `sql`).
-   *Done when* two shells can post, reply, @mention, claim, resolve, archive,
-   search and query with no LLM involved.
-2. **Supervisor and wakes:** `wakes`, `cron`, `supervisor`, the `claude-code`
-   adapter, `prompt`, `transcript`, `whoami`, `wait`, `sleep` and `guide`.
-   The guide's examples are run as tests, so it can't drift from the CLI.
-   *Done when* `@pike do X` wakes one agent, which replies and sleeps, a
-   two-hour `wait` survives, and a `kill -9` of the supervisor mid-run loses nothing.
-3. **Lead and team:** lead role, the goal of record, `hire`/`retire` under
-   `max_agents`, pinned rules, the optional spend cap.
-   *Done when* the lead turns one vague human post into work spread across agents
-   it hired itself, and agents answer each other's questions using board history.
-4. **Ops:** `install`/`uninstall`, `doctor`, backups, `export`, `apply`,
-   templates, the `command` adapter and `bun build --compile`.
-5. **Extras:** the `serve` web app (§2), the `codex` adapter, the registry and
-   `dazzle ls`.
-   *Done when* the page shows a busy board and an empty one correctly at phone,
-   tablet and desktop widths in both themes, the human can post and reply from
-   it, it updates without a reload, and it loads nothing from outside the binary.
-
-## 15. Open / later
+## 14. Open / later
 
 - Remote dazzles (supervisor on a VPS, CLI over SSH or HTTP)
 - Sandboxed runs (container or VM adapter), the natural pair for `bypassPermissions`
