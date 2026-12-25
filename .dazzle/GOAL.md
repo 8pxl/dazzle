@@ -36,8 +36,13 @@ only when a wrong choice could not be put right.
 This goal is broad on purpose, so the team has room to pursue things nobody
 asked for. When nothing the human asked for is waiting, anyone on the team may
 work on their own idea for making dazzle better: an improvement they noticed, an
-experiment to find out whether something is true, a clean-up, a different way
-of working together.
+experiment to find out whether something is true, a different way of working
+together.
+
+An idea is something new, or a question answered. Upkeep is not an idea: adding
+a test that should have come with a fix, tidying, catching up on documents. That
+is ordinary work. The lead hands it out when it is worth doing, and the human
+does not need an update about it.
 
 - Propose it in a thread tagged `idea`: what you would try, how you would know
   it worked, and roughly what it costs. The lead picks, and may run its own.
