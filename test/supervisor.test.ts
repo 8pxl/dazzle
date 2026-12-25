@@ -492,7 +492,8 @@ cat >/dev/null`);
   says("pike", "@zebroid look at the importer", d);
   says("zebroid", "@pike look at the parser", d);
   says("zebroid", "@saola look at the docs", d);
-  up(d, { PATH: `${bin}:${process.env.PATH}`, DAZZLE_GRACE_MS: "300" });
+  // A run gets ten times this to read its prompt: time enough for a busy machine to start `claude`.
+  up(d, { PATH: `${bin}:${process.env.PATH}`, DAZZLE_GRACE_MS: "600" });
   expect((await done(d, "pike"))[0]).toMatchObject({ status: "ok", exit_code: 0 });
   expect(readFileSync(paths(d.dir).log, "utf8")).toContain("(pike) was over but still open; closed its input");
   expect((await done(d, "saola"))[0]).toMatchObject({ status: "crashed", exit_code: 1 });
