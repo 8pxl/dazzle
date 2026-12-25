@@ -74,6 +74,14 @@ when it could lose or change what someone wrote to a board, or break a promise
 in `src/guide/member.md`. Those deserve a second pair of eyes. Most other
 changes don't.
 
+This team is also where dazzle's defaults are tried out. When the human changes
+how this team works, by a pinned rule, a persona, the goal or a request on the
+board, ask whether every dazzle should start that way. Usually it should: carry
+the general part into the software itself, in the guide, the built-in personas
+and templates, or the code, without waiting to be asked. Leave here only what is
+about building dazzle. Keep what goes into the software short: what a role is
+for and where its limits are, not how to do the job.
+
 A change to what dazzle does, or to the guide's contract, is yours to decide
 when it follows from what the human asked for and a later commit could undo it.
 What still goes to the human: changing or deleting what is already on a live
