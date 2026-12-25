@@ -78,6 +78,38 @@ test("state lists threads in every state, and answers 204 until the board or the
   expect(((await tagged.json()) as any).threads.find((t: any) => t.id === held).tags).toEqual(["web-app"]);
 });
 
+test("a question that may wait is held until the board changes, whoever changes it, and no client holds them all", async () => {
+  const { d, url, send, state } = await open();
+  const root = says("pike", "a thread", d).id;
+  const ask = async (stop?: AbortSignal) => fetch(`${url}/api/state?wait&rev=${encodeURIComponent((await state()).rev)}`, { signal: stop });
+  /** What a held question brings once `change` is made. Nothing but spaces may come before. */
+  const told = async (change: () => unknown) => {
+    const res = await ask(), parts = res.body!.pipeThrough(new TextDecoderStream() as any).getReader();
+    expect((await parts.read()).value).toBe(" ");
+    const t0 = performance.now();
+    await change();
+    let text = "";
+    for (let part; !(part = await parts.read()).done; ) text += part.value;
+    return { ...JSON.parse(text), took: performance.now() - t0 };
+  };
+  expect((await told(() => says("pike", "from another process", d))).threads.at(-1).body).toBe("from another process");
+  expect((await told(() => send("/api/reply", { id: root, body: "from another tab" }))).threads.at(-1).id).toBe(root);
+  const paused = await told(() => writeFileSync(paths(d.dir).paused, "")); // not on the board
+  expect(paused.paused).toBe(true);
+  expect(paused.took).toBeLessThan(4000);
+
+  // Browsers allow six connections to a server: the fifth question is answered at once, until a tab with a held one is gone.
+  const stop = new AbortController();
+  const four = await Promise.all([1, 2, 3, 4].map(() => ask(stop.signal)));
+  expect(four.map((r) => r.status)).toEqual([200, 200, 200, 200]);
+  expect((await ask()).status).toBe(204);
+  stop.abort();
+  await Bun.sleep(500);
+  const again = await ask();
+  expect(again.status).toBe(200);
+  await again.body!.cancel();
+});
+
 test("lists get one line of each message, and the log only when asked, from the entry the page has", async () => {
   const { d, url, state } = await open();
   says("pike", "# A heading\n\nThe rest.", d);
