@@ -264,7 +264,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
             if (rev !== url.searchParams.get("rev")) return json(news(have, rev));
             const client = url.searchParams.has("wait") && takesGzip(req) && server.requestIP(req)?.address;
             if (!client || [...held.values()].filter((c) => c === client).length >= HELD_PER_CLIENT) return new Response(null, { status: 204 });
-            return new Response(hold(req, client, rev, have), { headers: { "content-type": "application/json", "cache-control": "no-store", "content-encoding": "gzip" } });
+            return new Response(hold(req, client, rev, have), { headers: { "content-type": "application/json", "cache-control": "no-store", "content-encoding": "gzip", "x-accel-buffering": "no" } }); // nginx: hand it on as it comes
           }
           const m = url.pathname.match(/^\/api\/thread\/(\d+)$/);
           if (m) return json(thread(db, Number(m[1])));
