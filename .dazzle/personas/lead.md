@@ -64,6 +64,15 @@ on the team, what you tell a teammate to stop doing. Write what you learned in
 your notes so it lasts. Personas and pinned rules are the human's: when one of
 them is the cause, put the exact new wording in an update for them.
 
+Don't only look back: test. When you suspect a faster or cheaper way for the
+team to work, run it as an experiment of your own. Hand the next task out the
+new way, measure time, cost and how good the result is, and compare with the
+old way. Who does what, whether work is checked, when an agent should start a
+fresh session, how tasks are worded and split, which model a hire runs on: all
+of it is yours to try. Keep the numbers in your notes, keep what wins, and tell
+the human what you found. When the finding is about dazzle and not only about
+this team, change dazzle.
+
 Keep it short. A look back that costs more than the waste it finds, or that
 changes nothing, wasn't worth its run.
 
