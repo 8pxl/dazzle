@@ -148,6 +148,45 @@ test("a page that only takes what changed has what a full download gives, also a
   expect((await poll(page, `http://127.0.0.1:${again.port}`)).j.delta).toBeUndefined();
 });
 
+test("a changed list is what a full redraw gives, and rows that did not change keep their elements", () => {
+  // The page's own function, on the few parts of the DOM it uses.
+  type Node = { html: string; in: List | null; remove(): void; readonly nextSibling: Node | null };
+  class List {
+    childNodes: Node[] = [];
+    set innerHTML(html: string) {
+      this.childNodes = (html.match(/<p>.*?<\/p>/g) ?? []).map((html) => ({
+        html, in: this as List | null,
+        remove() { this.in?.childNodes.splice(this.in.childNodes.indexOf(this), 1); this.in = null; },
+        get nextSibling(): Node | null { return this.in?.childNodes[this.in.childNodes.indexOf(this) + 1] ?? null; },
+      }));
+    }
+    get firstChild() { return this.childNodes[0] ?? null; }
+    insertBefore(node: Node, at: Node | null) {
+      node.remove();
+      this.childNodes.splice(at ? this.childNodes.indexOf(at) : this.childNodes.length, 0, node);
+      node.in = this;
+    }
+  }
+  const source = readFileSync(join(import.meta.dir, "..", "src", "ui.html"), "utf8").match(/^function patchRows\([\s\S]*?^}/m)![0];
+  const patchRows = new Function("mold", `${source}; return patchRows`)(new List()) as (el: List, was: unknown, rows: unknown) => boolean;
+  const p = (letters: string) => [...letters].map((x) => `<p>${x}</p>`);
+  const draw = (was: string) => { const el = new List(); el.innerHTML = p(was).join(""); return el; };
+  const cases = { "a new row on top": ["abc", "xabc", 3], "a row changed": ["abc", "axc", 2], "a row changed and moved up": ["abcd", "xabd", 3], "a row gone": ["abc", "ac", 2],
+    "the same rows in another order": ["abcd", "dcba", 4], "the same row twice": ["aab", "xaaab", 3], "one of two the same gone": ["aba", "ab", 2], "most of it at once": ["abcdef", "xfyyb", 2] } as const;
+  for (const [what, [was, rows, stay]] of Object.entries(cases)) {
+    const el = draw(was), before = [...el.childNodes];
+    expect([what, patchRows(el, p(was), p(rows))]).toEqual([what, true]);
+    expect([what, el.childNodes.map((n) => n.html)]).toEqual([what, p(rows)]);
+    expect([what, el.childNodes.filter((n) => before.includes(n)).length]).toEqual([what, stay]);
+  }
+  // Left alone, for a full redraw: nothing stays, or was or becomes no list, or the rows are not one element each.
+  for (const [was, rows] of [[p("abc"), p("xyz")], [p("abc"), []], [p("abc"), "<p>none</p>"], ["abc", p("abc")], [undefined, p("abc")], [p("ab"), p("abx")], [p("abc"), [...p("ab"), "<p>x</p><p>y</p>"]]]) {
+    const el = draw("abc"), before = [...el.childNodes];
+    expect(patchRows(el, was, rows)).toBe(false);
+    expect(el.childNodes).toEqual(before);
+  }
+});
+
 test("writes act as the human: post, reply, resolve with a note, archive, mark seen", async () => {
   const { d, send, state } = await open();
   const human = (await state()).human;

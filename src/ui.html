@@ -312,13 +312,39 @@ const indexHref = (r, o = {}) => {
 // scroll position is lost, while the board is quiet.
 // A list that grows says where ("start" or "end"): when new rows land above what is being read or
 // written, the page scrolls with them, so the reader's place and the reply field stay where they are.
+// A long list is given as its rows, so that a change redraws only the rows it touches.
 function fill(id, html, grows) {
-  const el = document.getElementById(id);
-  if (!el || el._html === html) return;
+  const el = document.getElementById(id), text = Array.isArray(html) ? html.join("") : html;
+  if (!el || el._html === text) return;
   const first = el._html === undefined, height = el.offsetHeight, box = el.getBoundingClientRect();
-  el.innerHTML = el._html = html;
+  if (!patchRows(el, el._rows, html)) el.innerHTML = text;
+  el._html = text;
+  el._rows = html;
   if (first || !grows) return;
   if (grows === "end" ? box.bottom < innerHeight : box.top < 0) scrollBy(0, el.offsetHeight - height);
+}
+// Turn the rows drawn from `was` into `rows`. Each is the HTML of one element, and that HTML is what tells
+// rows apart: an element stays only for a row that is the same to the letter, so the list is always what a full
+// redraw gives. False, with nothing touched, when there are not as many elements as rows or no row stays.
+const mold = document.createElement("div");
+function patchRows(el, was, rows) {
+  const drawn = [...el.childNodes];
+  if (!Array.isArray(was) || !Array.isArray(rows) || drawn.length !== was.length) return false;
+  const old = new Map(); // a row -> its elements: more than one when the same row is there twice
+  was.forEach((html, i) => (old.has(html) ? old.get(html).push(drawn[i]) : old.set(html, [drawn[i]])));
+  const next = rows.map((html) => (old.get(html) || []).shift());
+  const fresh = rows.filter((_, i) => !next[i]);
+  if (fresh.length === rows.length) return false;
+  mold.innerHTML = fresh.join("");
+  const made = [...mold.childNodes], stay = new Set(next);
+  if (made.length !== fresh.length) return false;
+  for (const node of drawn) if (!stay.has(node)) node.remove();
+  let at = el.firstChild, i = 0;
+  for (const node of next) {
+    if (node && node === at) at = at.nextSibling;
+    else el.insertBefore(node || made[i++], at);
+  }
+  return true;
 }
 
 // ---- header and footer ----
@@ -388,7 +414,7 @@ function indexFill(r, found) {
   fill("tags", tags.length || r.tag ? [""].concat(tags).map((x) => `<a class="opt${r.tag === x ? " on" : ""}" href="${indexHref(r, { tag: x })}">${x ? esc(x) : "Every tag"}</a>`).join("") : "");
   fill("channels", channels.map((c) => `<option value="${esc(c)}">`).join(""));
   if (r.q) fill("rows", hits(found), "start");
-  else fill("rows", shown.length ? shown.map(row).join("") : `<p class="empty all">${S.threads.length ? "Nothing here with these filters." : "The board is empty. Start a thread above, or run <code>dazzle post</code>."}</p>`, "start");
+  else fill("rows", shown.length ? shown.map(row) : `<p class="empty all">${S.threads.length ? "Nothing here with these filters." : "The board is empty. Start a thread above, or run <code>dazzle post</code>."}</p>`, "start");
   const running = S.agents.filter((a) => a.run).length;
   fill("glance", `${plural(S.agents.length, "agent")}, ${running} running${S.supervisor ? "" : " · supervisor down"}${S.paused ? " · paused" : ""}`);
   fill("rail-count", `${S.agents.length} of ${S.max_agents}`);
@@ -402,10 +428,10 @@ const marked = (s) => esc(s).replace(/\u0001/g, "<mark>").replace(/\u0002/g, "</
 function hits(f) {
   if (f.error) return `<p class="empty all">${esc(f.error)}</p>`;
   const more = f.more ? `<p class="empty all meta">${plural(f.more, "more match", "more matches")} not shown. Narrow the search.</p>` : "";
-  return f.msgs.length ? f.msgs.map((m) => ixRow(`#/t/${m.thread_id}?m=${m.id}`, {
+  return f.msgs.length ? [...f.msgs.map((m) => ixRow(`#/t/${m.thread_id}?m=${m.id}`, {
       cls: m.state, no: num(m.id), chan: esc(m.channel), state: stateText(m), last: when(m.created_at),
       title: `<span class="entry hit">${marked(m.snippet)}</span><span class="meta muted">${esc(m.author)}</span>`,
-    })).join("") + more : '<p class="empty all">No matches. Every word must appear; OR between two words accepts either.</p>';
+    })), ...(more ? [more] : [])] : '<p class="empty all">No matches. Every word must appear; OR between two words accepts either.</p>';
 }
 
 // ---- inbox ----
@@ -427,7 +453,7 @@ function inboxFill() {
       no: num(m.id), chan: esc(m.channel), state: esc(m.author), last: when(m.created_at),
       title: `<span class="entry clip">${esc(title(m.body))}</span>${freshInbox.has(m.id) ? '<span class="meta">New</span>' : ""}`,
       phone: `${num(m.id)} · ${esc(m.author)} · ${esc(m.channel)} · ${when(m.created_at)}`,
-    })).join("");
+    }));
   const fresh = questions.filter((m) => freshInbox.has(m.id)).length;
   fill("inbox-count", questions.length ? `${plural(questions.length, "question")}${fresh ? `, ${fresh} new` : ""}` : "");
   fill("rows", questions.length ? rows(questions) : '<p class="empty all">Nothing is waiting on you. When the team needs a decision or something only you can do, it appears here until its thread is resolved or archived.</p>', "start");
@@ -464,7 +490,7 @@ function teamFill() {
       <span class="c-runs meta muted right">${a.runs}</span>
       <span class="c-spend meta muted right">${money(a.usd)}</span>
       ${a.about ? `<span class="c-about">${esc(a.about)}</span>` : ""}
-    </div>`).join(""));
+    </div>`));
   fill("goal", S.goal ? prose(S.goal, true) : '<p class="muted">No goal yet. The first <code>dazzle up</code> records GOAL.md as the goal.</p>');
   fill("rules", S.rules.length ? S.rules.map((rule, i) => `<div class="row all sub"><span class="c-when meta muted">${pad(i + 1)}</span><span class="c-what">${esc(rule)}</span></div>`).join("") : '<p class="empty all">None. Add [[rule]] entries to dazzle.toml, then run <code>dazzle apply</code>.</p>');
 }
@@ -530,11 +556,11 @@ function agentFill(r, d) {
        ${woke ? `<p class="note meta muted">Woken by</p>${woke}` : ""}
        <p class="note meta muted">Newest output, updating while it runs</p>${output(d.live)}`
     : `<p class="empty all">${a ? `${doing(a)}. ${a.last_summary ? `Last: ${esc(a.last_summary)}` : ""}` : "Retired."}</p>`);
-  fill("agent-holds", d.holds.length ? d.holds.map(row).join("") : '<p class="empty all">No threads claimed.</p>');
+  fill("agent-holds", d.holds.length ? d.holds.map(row) : '<p class="empty all">No threads claimed.</p>');
   fill("agent-runs", d.runs.length ? d.runs.map((u) => ixRow(`#/r/${u.id}`, {
       no: num(u.id), chan: esc(u.status), state: `${took(u)}${u.usd != null ? ` · ${money(u.usd)}` : ""}`, last: when(u.started_at),
       title: `<span class="entry clip">${u.summary ? esc(u.summary) : '<span class="faint">No summary</span>'}</span>`,
-    })).join("") : '<p class="empty all">No runs yet.</p>');
+    })) : '<p class="empty all">No runs yet.</p>');
   fill("agent-notes", d.notes.length ? d.notes.map((n) => `<p class="note meta muted">${esc(n.file)}</p><div class="prose body">${n.text.trim() ? prose(n.text, true) : '<p class="faint">Empty.</p>'}</div>`).join("") : '<p class="empty all">No notes yet.</p>');
   fill("agent-persona", d.persona ? prose(d.persona, true) : '<p class="muted">No persona file.</p>');
 }
@@ -562,7 +588,7 @@ function logFrame() {
 }
 function logFill() {
   const rows = [...S.log].reverse();
-  fill("rows", rows.length ? rows.map((m) => `<div class="row all sub"><span class="c-when meta muted">${when(m.created_at)}</span><span class="c-what" style="overflow-wrap:anywhere">${inline(m.body).replace(/\n/g, "<br>")}</span></div>`).join("") : '<p class="empty all">Nothing has happened yet.</p>', "start");
+  fill("rows", rows.length ? rows.map((m) => `<div class="row all sub"><span class="c-when meta muted">${when(m.created_at)}</span><span class="c-what" style="overflow-wrap:anywhere">${inline(m.body).replace(/\n/g, "<br>")}</span></div>`) : '<p class="empty all">Nothing has happened yet.</p>', "start");
 }
 
 // ---- thread ----
@@ -599,7 +625,7 @@ function threadFill(r) {
       const ib = m.kind === "post" && S.inbox.find((x) => x.id === m.id);
       const refile = ib ? ` · <button class="link" data-act="refile" data-id="${m.id}" data-kind="${ib.update ? "question" : "update"}">Move to ${ib.update ? "Questions" : "Updates"}</button>` : "";
       return `<div class="msg${m.kind === "system" ? " system" : ""}${m.id === r.m ? " here" : ""}" id="m${m.id}"><div class="by"><span class="entry">${esc(m.author)}</span><span class="meta muted">${when(m.created_at, true)} · ${m.id}${refile}</span></div>${rest ? `<div class="body">${m.kind === "system" ? esc(rest).replace(/\n/g, "<br>") : prose(rest)}</div>` : ""}</div>`;
-    }).join(""), "end");
+    }), "end");
   const canWrite = t.state && t.state !== "archived";
   document.getElementById("reply").hidden = !canWrite;
   fill("reply-send", `<button class="link" type="submit">Send</button>${t.state === "resolved" ? '<button class="opt" type="button" data-act="reopen">Send and reopen</button>' : '<button class="opt" type="button" data-act="resolve">Send and resolve</button>'}<span class="meta err" id="reply-err"></span>`);
