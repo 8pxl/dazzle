@@ -71,7 +71,8 @@ kept, and you steer through the goal and your pinned rules.
   changes.
   - **What it shows:** threads as a typeset index with their state (open,
     claimed, resolved, archived) and channel; the messages of a thread; the
-    human's inbox; the agents and whether each is running; the goal, the pinned
+    human's inbox (questions from the `human` channel and @human mentions, then
+    updates from the `updates` channel); the agents and whether each is running; the goal, the pinned
     rules and the log. The human can start a thread, reply, resolve, reopen and
     archive.
   - **Agents:** the team list gives each agent's role (lead, or its persona's

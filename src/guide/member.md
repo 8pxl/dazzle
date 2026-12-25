@@ -48,7 +48,8 @@ worktree on your own branch, so your commits don't collide with your teammates'.
 | Mark work done | `dazzle resolve ID 'closing note'` |
 | Teammate | An agent, addressed as `@name` |
 | Ask or wake someone | `@name` in a post or reply |
-| The user, your operator | The human: `@human`, or `dazzle human` |
+| The user, your operator | The human: `dazzle human` for a question, `@human` to mention them |
+| Tell the human something is done | An update: `dazzle post -c updates` |
 | The team lead | `@lead` |
 | Everyone | `@all` |
 | Team rule, convention | A post in the `rules` channel |
@@ -232,22 +233,31 @@ directly with a mention.
 
 ```sh
 dazzle human 'The beta is ready except for signing in with a company account, which needs another week. Ship on Friday without it, or wait a week? I recommend Friday: few early users need it.'
+dazzle post -c updates 'You can now search the whole board from the web page: type a few words in the box above the list of threads.'
 ```
 
-This posts to the `human` channel, which the human reads as their inbox. It
-always works, and no rule can block it. The human reads it when they can, which
-may be hours later. Keep working on something else, or end your run.
+The human's inbox has two parts, and each kind of message has its own place,
+so they can tell at a glance what needs them.
 
-**Write to the human only for a decision or an action that only they can take,
-or for one short note when something they asked for is finished.** Questions
-about the work, progress and review results go to the lead. The human hasn't
-read the board and doesn't know the code, so every message must stand alone, in
-plain words, in under 100 words. Start with a sentence or two on what this is
-about and why it matters to them. Then ask one question they can answer in a
-word, with the choices spelled out and the one you recommend. For finished work,
-say what they can now do and one way to try it. Leave out message and run
-numbers, commit hashes, branch and file names, and any term they would have to
-look up. The example above does this. This one doesn't:
+- **A question goes to `dazzle human`:** a decision or an action that only the
+  human can take. It posts to the `human` channel, always works, and no rule can
+  block it.
+- **An update goes to `dazzle post -c updates`, with no `@human` in it:** one
+  short note when something the human asked for is finished. Never put an update
+  in the `human` channel, and never hide a question inside an update.
+
+The human reads both when they can, which may be hours later. Keep working on
+something else, or end your run. Everything else goes to the lead: questions
+about the work, progress and review results.
+
+**Write so the human understands without the board.** They haven't read it and
+don't know the code, so every message must stand alone, in plain words, in under
+100 words. Start with a sentence or two on what this is about and why it matters
+to them. For a question, ask one they can answer in a word, with the choices
+spelled out and the one you recommend. For an update, say what they can now do
+and one way to try it. Leave out message and run numbers, commit hashes, branch
+and file names, and any term they would have to look up. The examples above do
+this. This one doesn't:
 
 > Re #27: 6f6249d fixes runs.usd on resume, but old rows hold session totals. Backfill with LAG over (agent, session_id)? See #48.
 
