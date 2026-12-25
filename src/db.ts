@@ -75,6 +75,12 @@ const MIGRATIONS = [
   `UPDATE messages SET for_human = CASE WHEN channel = 'updates' THEN 'update' ELSE 'question' END
    WHERE for_human IS NULL AND author != coalesce((SELECT json_extract(value, '$.human') FROM meta WHERE key = 'formula'), 'human')
      AND (channel IN ('human', 'updates') OR EXISTS (SELECT 1 FROM json_each(mentions) WHERE value = 'human'))`,
+  // Indexes that keep a long board's threads by state, running runs, and each agent's run count and
+  // cost from being found by reading every row.
+  `CREATE INDEX messages_state ON messages(state, channel) WHERE state IS NOT NULL;
+   CREATE INDEX runs_running ON runs(status, agent) WHERE status = 'running';
+   DROP INDEX runs_agent;
+   CREATE INDEX runs_agent ON runs(agent, id, usd)`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

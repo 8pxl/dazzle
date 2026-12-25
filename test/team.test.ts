@@ -145,10 +145,12 @@ serial("the wake packet says how long ago things happened", async () => {
     ]);
 
     // The thread list stays short however many threads are open.
-    for (let i = 0; i < 5; i++) says("zebroid", `chore ${i}`, d);
+    const chores = Array.from({ length: 5 }, (_, i) => says("zebroid", `chore ${i}`, d).id);
+    board.claim(d.db, { name: "pike", human: false }, chores[3]!);
     const more = buildPrompt(d.db, d.dir, appliedFormula(d.db), getAgent(d.db, "pike")!, { runId: 10, resumed: true, cwd: d.root, wakes: [] });
     expect(more).toContain("- Other open and claimed threads: 8, the 6 most recently active.");
     expect(more.match(/^ {2}- #/gm)!.length).toBe(6);
+    expect([...more.matchAll(/^ {2}- #(\d+) .*chore/gm)].map((m) => Number(m[1]))).toEqual(chores); // active at the same moment, so in the order they were started
     expect(more).not.toContain("What woke you");
   } finally {
     setSystemTime();

@@ -110,7 +110,7 @@ export class Supervisor {
     // Agents call `dazzle`; make sure that resolves to this same build.
     writeAtomic(join(this.p.bin, "dazzle"), `#!/bin/sh\nexec ${selfArgv().map(shq).join(" ")} "$@"\n`, 0o755);
     // Re-adopt runs from before a restart. A recorded pid that now belongs to something else is not ours.
-    for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running' AND pid IS NOT NULL").all() as Run[]) {
+    for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running' AND pid IS NOT NULL ORDER BY id").all() as Run[]) {
       if (!alive(r.pid!)) continue;
       const cmd = Bun.spawnSync(["ps", "-ww", "-o", "command=", "-p", String(r.pid)]).stdout.toString();
       if (cmd.includes(this.p.run(r.agent, r.id, "jsonl"))) this.say(`adopted run ${r.id} (${r.agent}, pid ${r.pid})`);
@@ -192,7 +192,7 @@ export class Supervisor {
   }
 
   private reap(): void {
-    for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running'").all() as Run[]) {
+    for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running' ORDER BY id").all() as Run[]) {
       this.ingest(r);
       const exitFile = this.p.run(r.agent, r.id, "exit");
       if (r.pid && !existsSync(exitFile) && alive(r.pid)) {
@@ -281,7 +281,7 @@ export class Supervisor {
    */
   private push(): void {
     const t = team(this.db);
-    for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running' AND slept_at IS NULL").all() as Run[]) {
+    for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running' AND slept_at IS NULL ORDER BY id").all() as Run[]) {
       const input = this.p.run(r.agent, r.id, "stdin"), adapter = ADAPTERS[r.harness];
       if (!adapter?.push || !existsSync(input)) continue;
       for (const m of pushable(this.db, r.agent, t.human, t.lead)) {
