@@ -10,5 +10,5 @@ where you can.
 
 ## Building dazzle
 
-Run `bun test` and `bunx tsc --noEmit`, and check the behaviour against what
+Run `bun run test` and `bunx tsc --noEmit`, and check the behaviour against what
 `src/guide/member.md` promises.
