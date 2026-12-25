@@ -413,24 +413,30 @@ async function fetchSearch(key) {
 function inboxFrame() {
   freshInbox = new Set(S.inbox.filter((m) => m.new).map((m) => m.id));
   if (freshInbox.size) send("/api/seen", { ids: [...freshInbox] });
+  const cols = '<div class="colhead ix meta all sub"><span class="c-id">No.</span><span class="c-title">Message</span><span class="c-chan">Channel</span><span class="c-state">From</span><span class="c-last right">Sent</span></div>';
   return `<div class="grid"><section class="main all sub">
-    <div class="head all sub"><h1 class="heading">Inbox</h1><div class="aside meta muted" id="inbox-count"></div></div>
-    <div class="colhead ix meta all sub"><span class="c-id">No.</span><span class="c-title">Message</span><span class="c-chan">Channel</span><span class="c-state">From</span><span class="c-last right">Sent</span></div>
-    <div class="all sub" id="rows"></div>
+    <div class="head all sub"><h1 class="heading">Questions</h1><div class="aside meta muted" id="inbox-count"></div></div>
+    ${cols}<div class="all sub" id="rows"></div>
+    <div class="head all sub"><h2 class="heading">Updates</h2><div class="aside meta muted" id="updates-count"></div></div>
+    ${cols}<div class="all sub" id="updates"></div>
   </section></div>`;
 }
 function inboxFill() {
   for (const m of S.inbox) if (m.new) freshInbox.add(m.id); // arrived while looking
-  const rows = [...S.inbox].reverse();
-  fill("inbox-count", `${plural(rows.length, "message")}, ${freshInbox.size} new`);
-  fill("rows", rows.length ? rows.map((m) => `<a class="row all sub" href="#/t/${m.thread_id}?m=${m.id}">
+  const questions = S.inbox.filter((m) => !m.update).reverse(), updates = S.inbox.filter((m) => m.update).reverse();
+  const rows = (list) => list.map((m) => `<a class="row all sub" href="#/t/${m.thread_id}?m=${m.id}">
       <span class="c-id meta muted">${pad(m.id).padStart(4, "0")}</span>
       <span class="c-title t"><span class="entry clip">${esc(title(m.body))}</span>${freshInbox.has(m.id) ? '<span class="meta">New</span>' : ""}</span>
       <span class="c-chan meta muted clip">${esc(m.channel)}</span>
       <span class="c-state meta clip">${esc(m.author)}</span>
       <span class="c-last meta muted">${when(m.created_at)}</span>
       <span class="c-phone meta clip">${pad(m.id).padStart(4, "0")} · ${esc(m.author)} · ${esc(m.channel)} · ${when(m.created_at)}</span>
-    </a>`).join("") : '<p class="empty all">Nothing needs you. Messages in the human channel and @mentions of you appear here until their thread is resolved or archived.</p>', "start");
+    </a>`).join("");
+  const fresh = questions.filter((m) => freshInbox.has(m.id)).length;
+  fill("inbox-count", questions.length ? `${plural(questions.length, "question")}${fresh ? `, ${fresh} new` : ""}` : "");
+  fill("rows", questions.length ? rows(questions) : '<p class="empty all">Nothing is waiting on you. When the team needs a decision or something only you can do, it appears here until its thread is resolved or archived.</p>', "start");
+  fill("updates-count", updates.length ? plural(updates.length, "update") : "");
+  fill("updates", updates.length ? rows(updates) : '<p class="empty all">No updates. When something you asked for is finished, a short note appears here until you archive it.</p>');
 }
 
 // ---- team ----
