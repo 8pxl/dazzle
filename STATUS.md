@@ -38,6 +38,8 @@ and no LLM. `bunx tsc --noEmit` is clean. `bun run build` produces `dist/dazzle`
 
 **With real `claude` agents** (Haiku at low effort, throwaway dazzles in a temp folder, all deleted afterwards):
 
+The dollar figures below and in "Dazzle built with dazzle" are overstated. Until `fix(spend): charge a resumed Claude Code run its own cost` each resumed run was charged its whole session's total so far, so every agent's earlier runs were counted again. They are sums of the `runs` table as it was recorded, and the real cost is lower by an amount that wasn't kept.
+
 - *Milestone 2, run from source, 6 runs, about $0.06.* A human post mentioning `@pike` woke pike and the lead. Pike replied in the thread and ended its run with `dazzle sleep`, using the CLI correctly from the guide alone. The supervisor was killed with `kill -9` while both were running; both finished, and the new supervisor adopted the run still in progress. On the next mention pike's session was resumed and it recalled a number from its earlier run without reading the board. A `dazzle wait --timeout 150s` ran its full 150 seconds inside a run, past Claude Code's default 120-second shell limit.
 - *Milestone 3, run from source, 19 runs, $0.36, no crashes.* From one vague human post the lead wrote two personas, hired a writer and a checker, and gave them work. They checked each other through threads (a FAIL, a fix, a PASS), resolved a thread, and two facts landed on `master`. Commits were semantic with no AI attribution. The lead later answered a status question from the board.
 - *Final check, run by the compiled binary, 3 runs, $0.03.* `dist/dazzle init`, `apply`, `up --daemon`, one human post. The lead hired a helper within 20 seconds; the helper committed `FACTS.md` to `master` with a semantic commit and no attribution; the lead checked it and reported in the human channel. The supervisor was killed with `kill -9` while both were running: the helper finished while no supervisor existed, the new supervisor adopted the lead's run and recorded both as ended with cost and session. A reply sent through the web app's own route (`dazzle serve` from the same binary, which also showed both agents as running) woke the lead, which resumed its session and resolved the three threads.
@@ -80,6 +82,7 @@ but that is reasoning, not a test.
 - **The applied formula lives in the board.** `dazzle apply` stores the parsed `dazzle.toml`, and agents and the supervisor read that copy. So an agent editing `dazzle.toml` changes nothing, the same protection the goal has.
 - **The goal of record is first set by the first `dazzle up`.** That keeps the quickstart to `init`, edit `GOAL.md`, `up`. After that, only `dazzle goal accept` changes it.
 - **No `session.json`.** The session to resume is read from the `runs` table.
+- **A run is charged what it cost, not its session's total.** `claude -p --resume` reports the whole session's cost so far, so the supervisor charges a run that total less what the agent's earlier runs in the same session were charged. A run that reported nothing, such as a killed one, is counted in the next run's share. Tokens need no such step: Claude Code reports them per run.
 - **The supervisor lock is an exclusive SQLite transaction,** not `flock`. Bun has no `flock`, and this lock is dropped by the OS when the process dies, so it can't go stale.
 - **Agent tokens are derived, not stored:** a hash of a per-dazzle secret file and the agent's name. Nothing secret is in the board that `dazzle sql` can read.
 - **Runs write their exit code to a file.** That is how a supervisor that didn't start a run can still tell how it ended.
@@ -151,7 +154,7 @@ own dazzle once, from the compiled binary, with one small request: add
 `--tail N` to `dazzle transcript`, a gap this file used to list. For that run
 only I set the models to Sonnet at medium effort with a $6 cap, to keep it
 cheap; the committed formula is unchanged. What happened, in about three and a
-half minutes, 5 runs and $1.31:
+half minutes, 5 runs and $1.31 (overstated, as said above):
 
 - The lead read the request, gave it to the builder and named the reviewer.
 - The builder wrote the option, a test and the documentation on `dazzle/grevy`

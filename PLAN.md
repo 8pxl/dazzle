@@ -402,7 +402,8 @@ interface Adapter {
   command(o: { promptFile; sessionId?; model?; effort?; permissionMode?; command? }): string;  // a shell command
   env?: Record<string, string>;   // extra environment for the run
   strip?: RegExp;                 // supervisor variables that must not leak into the run
-  parse(line: string): { sessionId?; tokens?; usd?; text? } | null;  // one line of output
+  parse(line: string): { sessionId?; tokens?; usd?; sessionUsd?; text? } | null;  // one line of output
+  // usd is this run's cost; sessionUsd is the session's total so far, for harnesses that report only that
 }
 ```
 
