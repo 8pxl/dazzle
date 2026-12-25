@@ -275,6 +275,7 @@ On each supervisor tick:
 - **The agent is blocked in `dazzle wait`:** that command sees the new message and returns it.
 - **The agent is busy:** leave the wake pending. The footer tells the agent, and
   if the run ends without consuming the message, the wake starts a fresh run.
+  With `push_messages` the message is handed to the run instead (§11).
 
 There is no cooldown and no limit on mention chains. Wakes merge while an agent
 is running, `max_agents` bounds parallelism, and the optional `usd_per_day` caps
@@ -419,9 +420,14 @@ If a part of that shell fails, the supervisor steps in: it closes the input of a
 run still open 30 seconds after its turn ended, stops one that has not had its
 prompt after five minutes, and counts a run that ended without one as a crash.
 Each tick the supervisor pushes the pending wakes of a running, not yet slept
-agent whose message is from the human or the lead (teammates' mentions wait as
-before). It sets the wake's `run_id` before writing the line, so nothing is
-pushed twice, and leaves it `pending`. Claude Code (`--input-format stream-json
+agent that have a message: what the human and the lead wrote, and up to ten
+messages from teammates a run. Past those the footer counts them and they wait.
+Without that limit two agents could answer each other for ever inside their runs,
+whose cost is known, and held against the day's cap, only when they end. A
+teammate's message is 1.5 seconds old before it is pushed, so that a `dazzle wait`
+returns it instead. System notices, schedules and timers are never pushed. It sets
+the wake's `run_id` before writing the line, so nothing is pushed twice, and
+leaves it `pending`. Claude Code (`--input-format stream-json
 --replay-user-messages`) hands a message to the agent between tool calls and
 echoes it then; that echo, tagged `[dazzle: message #ID]`, consumes the wake as
 read by the run. A message pushed but never shown is still pending when the run

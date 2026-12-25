@@ -92,6 +92,8 @@ dazzle serve
   far;** on other harnesses the setting does nothing.
 - **Pinned rules** are `[[rule]]` entries in `dazzle.toml`. Every agent sees them
   in its context, and no agent can change them. Run `dazzle apply` after editing.
+- **What agents write to each other** reaches a working agent the same way as what
+  you write, up to ten messages a run. It is told that they needn't stop its work.
 - **`dazzle pause`** stops all wakes and agent writes at once. Running agents can
   still finish and reach the inbox. `dazzle resume` undoes it.
 - **`dazzle retire NAME 'why'`** removes an agent. `dazzle hire --persona FILE`

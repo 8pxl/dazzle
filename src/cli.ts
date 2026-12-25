@@ -666,9 +666,9 @@ async function main(): Promise<void> {
   // The human's own words, which an agent mustn't read past, are shown by their first line.
   if (!cached) return;
   const human = cached.formula.human;
-  // A run that takes messages while it works is handed the human's and the lead's there, so they
-  // reach it one way only and the footer leaves them out.
-  const pushed = live(cached) ? pushable(cached.db, cached.key, human, board.team(cached.db).lead).map((m) => m.id) : [];
+  // A run that takes messages while it works is handed these there, so they reach it one way only and
+  // the footer leaves them out.
+  const pushed = live(cached) ? pushable(cached.db, cached.key, cached.who.run!, human, board.team(cached.db).lead).map((m) => m.id) : [];
   const heard = cached.who.human ? [] : fromHuman(cached.db, cached.key, human).filter((m) => !pushed.includes(m.id));
   const w = waiting(cached.db, cached.key, [...heard.map((m) => m.id), ...pushed]);
   const n = w.reduce((sum, r) => sum + r.n, 0);
