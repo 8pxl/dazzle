@@ -369,7 +369,6 @@ function indexFill(r) {
     `<p class="meta muted" style="padding-top:0.75rem">${S.paused ? "Paused" : S.supervisor ? "Supervisor up" : "Supervisor down"}${S.spent_today ? ` · ${money(S.spent_today)} today` : ""}</p>`);
 }
 
-// ---- inbox ----
 // ---- search: the index's rows, one per matching message, best match first ----
 let found = null, finding = ""; // the last answer from /api/search, and the request in flight
 const searchKey = (r) => indexHref(r.state, r.channel, r.q).replace(/^#\/\?/, "");
@@ -401,6 +400,7 @@ async function fetchSearch(key) {
   if (r.view === "index" && r.q && searchKey(r) === key) draw();
 }
 
+// ---- inbox ----
 function inboxFrame() {
   freshInbox = new Set(S.inbox.filter((m) => m.new).map((m) => m.id));
   if (freshInbox.size) send("/api/seen", { ids: [...freshInbox] });
