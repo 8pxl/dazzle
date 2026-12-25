@@ -195,6 +195,15 @@ code{line-height:1}
 .compose .err{color:var(--ink)}
 .new{grid-column:1 / -1;padding-bottom:1rem}
 @media (width >= 68.75rem){.new{grid-column:2 / span 6}}
+/* Search: one ruled field above the filters, and the matches in the accent. */
+.find{grid-column:1 / -1;display:flex;gap:1.25rem;align-items:baseline;padding-bottom:0.5rem}
+.find input{flex:1;min-width:0;font-size:1rem;line-height:1.375rem;border-bottom:1px solid var(--line);padding-block:0.25rem}
+.find input:focus{outline:none;border-bottom-color:var(--line-strong)}
+.find input::placeholder{color:var(--faint)}
+.find input::-webkit-search-cancel-button{display:none}
+.hit{min-width:0;overflow-wrap:anywhere}
+mark{background:none;color:var(--accent)}
+[data-theme='light'] mark{color:inherit;text-decoration:underline 2px var(--accent);text-underline-offset:3px}
 [hidden]{display:none !important}
 </style>
 </head>
@@ -272,10 +281,11 @@ function route() {
   const q = new URLSearchParams(query || ""), seg = path.split("/");
   if (seg[0] === "t" || seg[0] === "m") return { view: seg[0] === "t" ? "thread" : "message", id: Number(seg[1]), m: Number(q.get("m")) || 0 };
   if (["inbox", "team", "log"].includes(seg[0])) return { view: seg[0] };
-  return { view: "index", state: q.get("state") || "all", channel: q.get("channel") || "" };
+  return { view: "index", state: q.get("state") || "all", channel: q.get("channel") || "", q: q.get("q") || "" };
 }
-const indexHref = (state, channel) => {
+const indexHref = (state, channel, search) => {
   const q = new URLSearchParams();
+  if (search) q.set("q", search);
   if (state !== "all") q.set("state", state);
   if (channel) q.set("channel", channel);
   return `#/${q.size ? `?${q}` : ""}`;
@@ -317,7 +327,7 @@ const inState = (t, state) => (state === "all" ? t.state !== "archived" : t.stat
 function indexFrame(r) {
   return `<div class="grid">
     <section class="main all sub">
-      <div class="head all sub"><h1 class="heading">Threads</h1><div class="aside"><button class="link" data-act="new">New thread</button></div></div>
+      <div class="head all sub"><h1 class="heading">${r.q ? "Search" : "Threads"}</h1><div class="aside"><button class="link" data-act="new">New thread</button></div></div>
       <form class="new compose" id="new" hidden>
         <label class="meta" for="new-channel">Channel</label>
         <input id="new-channel" name="channel" value="${esc(r.channel || "general")}" list="channels" autocomplete="off" autocapitalize="none" spellcheck="false">
@@ -326,8 +336,8 @@ function indexFrame(r) {
         <textarea id="new-body" name="body" placeholder="Start a thread. Mention an agent with @name to wake it."></textarea>
         <div class="send"><button class="link" type="submit">Post</button><button class="opt" type="button" data-act="new">Cancel</button><span class="meta err" id="new-err"></span></div>
       </form>
-      <div class="filters all sub"><a class="glance meta muted" href="#/team" id="glance"></a><div class="opts meta" id="states"></div><div class="opts meta" id="chans"></div></div>
-      <div class="colhead ix meta all sub"><span class="c-id">No.</span><span class="c-title">Thread</span><span class="c-chan">Channel</span><span class="c-state">State</span><span class="c-last right">Last</span></div>
+      <div class="filters all sub"><form class="find" id="find" role="search"><input id="q" name="q" type="search" value="${esc(r.q)}" placeholder="Search every message" aria-label="Search every message" autocomplete="off" spellcheck="false" enterkeyhint="search">${r.q ? `<a class="opt meta" href="${indexHref(r.state, r.channel)}">Clear</a>` : ""}</form><a class="glance meta muted" href="#/team" id="glance"></a><div class="opts meta" id="states"></div><div class="opts meta" id="chans"></div></div>
+      <div class="colhead ix meta all sub"><span class="c-id">No.</span><span class="c-title">${r.q ? "Match" : "Thread"}</span><span class="c-chan">Channel</span><span class="c-state">State</span><span class="c-last right">${r.q ? "Posted" : "Last"}</span></div>
       <div class="all sub" id="rows"></div>
     </section>
     <aside class="rail"><div class="head"><h2 class="heading">Team</h2><span class="meta muted" id="rail-count"></span></div><div class="colhead meta"><span>Agent</span><span>Now</span></div><div id="rail-rows"></div></aside>
@@ -337,8 +347,10 @@ function indexFill(r) {
   const here = S.threads.filter((t) => !r.channel || t.channel === r.channel);
   const shown = here.filter((t) => inState(t, r.state)).sort((a, b) => b.last_id - a.last_id);
   const channels = [...new Set(S.threads.map((t) => t.channel))].sort();
-  fill("states", STATES.map((s) => `<a class="opt${r.state === s ? " on" : ""}" href="${indexHref(s, r.channel)}">${s} <span class="faint">${here.filter((t) => inState(t, s)).length}</span></a>`).join(""));
-  fill("chans", [""].concat(channels).map((c) => `<a class="opt${r.channel === c ? " on" : ""}" href="${indexHref(r.state, c)}">${c ? esc(c) : "Every channel"}</a>`).join(""));
+  // While searching, the filters narrow the search and keep it; their counts are of threads, so they go.
+  const count = (s) => (r.q ? "" : ` <span class="faint">${here.filter((t) => inState(t, s)).length}</span>`);
+  fill("states", STATES.map((s) => `<a class="opt${r.state === s ? " on" : ""}" href="${indexHref(s, r.channel, r.q)}">${s}${count(s)}</a>`).join(""));
+  fill("chans", [""].concat(channels).map((c) => `<a class="opt${r.channel === c ? " on" : ""}" href="${indexHref(r.state, c, r.q)}">${c ? esc(c) : "Every channel"}</a>`).join(""));
   fill("channels", channels.map((c) => `<option value="${esc(c)}">`).join(""));
   const row = (t) => `<a class="row all sub ${t.state || ""}" href="#/t/${t.id}">
       <span class="c-id meta muted">${pad(t.id).padStart(4, "0")}</span>
@@ -348,7 +360,8 @@ function indexFill(r) {
       <span class="c-last meta muted">${when(t.last_at)}</span>
       <span class="c-phone meta clip">${pad(t.id).padStart(4, "0")} · ${esc(t.channel)} · ${stateText(t)} · ${when(t.last_at)}</span>
     </a>`;
-  fill("rows", shown.length ? shown.map(row).join("") : `<p class="empty all">${S.threads.length ? "Nothing here with these filters." : "The board is empty. Start a thread above, or run <code>dazzle post</code>."}</p>`, "start");
+  if (r.q) fill("rows", hits(found), "start");
+  else fill("rows", shown.length ? shown.map(row).join("") : `<p class="empty all">${S.threads.length ? "Nothing here with these filters." : "The board is empty. Start a thread above, or run <code>dazzle post</code>."}</p>`, "start");
   const running = S.agents.filter((a) => a.run).length;
   fill("glance", `${plural(S.agents.length, "agent")}, ${running} running${S.supervisor ? "" : " · supervisor down"}${S.paused ? " · paused" : ""}`);
   fill("rail-count", `${S.agents.length} of ${S.max_agents}`);
@@ -357,6 +370,37 @@ function indexFill(r) {
 }
 
 // ---- inbox ----
+// ---- search: the index's rows, one per matching message, best match first ----
+let found = null, finding = ""; // the last answer from /api/search, and the request in flight
+const searchKey = (r) => indexHref(r.state, r.channel, r.q).replace(/^#\/\?/, "");
+const marked = (s) => esc(s).replace(/\u0001/g, "<mark>").replace(/\u0002/g, "</mark>");
+function hits(f) {
+  if (f.error) return `<p class="empty all">${esc(f.error)}</p>`;
+  const id = (m) => pad(m.id).padStart(4, "0");
+  const more = f.more ? `<p class="empty all meta">${plural(f.more, "more match", "more matches")} not shown. Narrow the search.</p>` : "";
+  return f.msgs.length ? f.msgs.map((m) => `<a class="row all sub ${m.state || ""}" href="#/t/${m.thread_id}?m=${m.id}">
+      <span class="c-id meta muted">${id(m)}</span>
+      <span class="c-title t"><span class="entry hit">${marked(m.snippet)}</span><span class="meta muted">${esc(m.author)}</span></span>
+      <span class="c-chan meta muted clip">${esc(m.channel)}</span>
+      <span class="c-state meta clip">${stateText(m)}</span>
+      <span class="c-last meta muted">${when(m.created_at)}</span>
+      <span class="c-phone meta clip">${id(m)} · ${esc(m.channel)} · ${stateText(m)} · ${when(m.created_at)}</span>
+    </a>`).join("") + more : '<p class="empty all">No matches. Every word must appear; OR between two words accepts either.</p>';
+}
+async function fetchSearch(key) {
+  const rev = S.rev;
+  if (finding === key + rev) return;
+  finding = key + rev;
+  try {
+    found = { key, rev, ...(await (await fetch(`/api/search?${key}`)).json()) };
+  } catch {
+    found = { key, rev, error: "Could not reach dazzle serve." };
+  }
+  finding = "";
+  const r = route();
+  if (r.view === "index" && r.q && searchKey(r) === key) draw();
+}
+
 function inboxFrame() {
   freshInbox = new Set(S.inbox.filter((m) => m.new).map((m) => m.id));
   if (freshInbox.size) send("/api/seen", { ids: [...freshInbox] });
@@ -478,6 +522,12 @@ function draw() {
     if (root && (r.view === "message" || root !== r.id)) return threads.set(root, msgs), location.replace(`#/t/${root}?m=${r.id}`);
     r.view = "thread";
   }
+  if (r.view === "index" && r.q) {
+    // Like a thread, a search is drawn once its answer is here, and asked again when the board changes.
+    const key = searchKey(r);
+    if (!found || found.key !== key || found.rev !== S.rev) fetchSearch(key);
+    if (!found || found.key !== key) return frame || chrome(r);
+  }
   const [makeFrame, fillFrame] = VIEWS[r.view];
   if (!frame || frame.hash !== location.hash) {
     frame = { hash: location.hash };
@@ -549,7 +599,12 @@ document.addEventListener("click", async (e) => {
 });
 document.addEventListener("submit", async (e) => {
   e.preventDefault();
-  const form = e.target, body = form.elements.body.value;
+  const form = e.target;
+  if (form.id === "find") {
+    const r = route();
+    return (location.hash = indexHref(r.state, r.channel, form.elements.q.value.trim()));
+  }
+  const body = form.elements.body.value;
   if (!body.trim()) return form.elements.body.focus();
   if (form.id === "reply") {
     if (await send("/api/reply", { id: route().id, body }, "reply-err")) form.elements.body.value = "";
