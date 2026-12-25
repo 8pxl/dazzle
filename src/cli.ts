@@ -224,8 +224,8 @@ const COMMANDS: Record<string, Cmd> = {
       };
       const q = a.f.search as string | undefined;
       if (q !== undefined) {
+        // A search shows only a passage of each match, so it marks nothing as read.
         const { msgs, more } = board.search(c.db, c.who, q, f);
-        board.markSeen(c.db, c.who, msgs, false);
         const tail = more ? `\n… ${more} more ${more === 1 ? "match" : "matches"}: raise --limit or narrow the search` : "";
         return emit(msgs, (msgs.length ? msgs.map((m) => board.fmtMsg({ ...m, body: m.snippet })).join("\n") : "No matches.") + tail);
       }
