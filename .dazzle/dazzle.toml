@@ -37,12 +37,6 @@ text = "Never add AI attribution: no Co-Authored-By trailers for Claude or any A
 text = "Before merging into master, `bun test` and `bunx tsc --noEmit` must both pass."
 
 [[rule]]
-text = "Post only when someone has to act or the human needs to know. No acknowledgements and no status updates: every mention and every reply starts a run."
-
-[[rule]]
-text = "Build the simple version of what was asked. Leave STATUS.md alone for routine changes: it records decisions and what is untested, not counts."
-
-[[rule]]
 text = "Zero runtime dependencies, small modules, plain functions, no option nobody asked for. Read PLAN.md section 0 before adding anything."
 
 [[rule]]

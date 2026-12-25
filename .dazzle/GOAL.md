@@ -17,9 +17,7 @@ What matters most, in order:
 
 Done, for any piece of work, means: `bun test` and `bunx tsc --noEmit` pass, it
 is merged into `master` and pushed to `origin`, and the human has been told in
-the human channel, in a few lines, what landed and how to check it. Whoever
-builds a change lands it. Only a change that could lose or corrupt a board, or
-that changes the guide's contract, gets a second pair of eyes first.
+the human channel, in a few lines, what landed and how to check it. How much
+process a change gets on the way there is the lead's call.
 
-Speed matters here. A small change should land in minutes, with one agent and
-almost no conversation.
+Speed matters here. A small change should land in minutes.
