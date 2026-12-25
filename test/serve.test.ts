@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path";
 import * as board from "../src/board";
 import { paths } from "../src/dir";
-import { serve } from "../src/serve";
+import { about, serve } from "../src/serve";
 import { CLI, cleanup, type Dazzle, dz, mk, says } from "./helpers";
 
 const servers: { stop(force?: boolean): unknown }[] = [];
@@ -187,7 +187,10 @@ test("an agent's page: what it is, what woke its run, the newest output, what it
   // The team list says what each agent is and which model it runs.
   const team = (await state()).agents;
   expect(team.find((a: any) => a.name === "quagga").kind).toBe("lead");
-  expect(team.find((a: any) => a.name === "pike")).toMatchObject({ kind: "member", run: live, model: expect.any(String) });
+  expect(team.find((a: any) => a.name === "pike")).toMatchObject({ kind: "member", about: "You are pike.", run: live, model: expect.any(String) });
+  // What the role is for: the start of the persona, two sentences from its first paragraph that isn't a heading.
+  expect(about("# Builder\n\nYou are a builder on a software\nteam. You write the code. You work on a branch.\n\nMore.")).toBe("You are a builder on a software team. You write the code.");
+  expect(about("Just one line without a full stop")).toBe("Just one line without a full stop");
 
   const a = await get("/api/agent/pike");
   expect(a.woke).toEqual([{ reason: "mention", msg: expect.objectContaining({ id: ask.id, body: "@pike look at this" }) }]);

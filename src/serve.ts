@@ -53,7 +53,7 @@ function state(db: Database, dir: string, rev = revision(db, dir)) {
     usd_per_day: f.usd_per_day ?? null,
     goal: getMeta(db, "goal"),
     rules: f.rules,
-    agents: team(db),
+    agents: team(db, dir),
     threads: board.read(db, human, { state: "any", all: true, limit: 500 }).msgs,
     inbox: board.inbox(db, false, 200),
     log: board.read(db, human, { channel: "log", limit: 200 }).msgs,
@@ -62,12 +62,24 @@ function state(db: Database, dir: string, rev = revision(db, dir)) {
 
 const thread = (db: Database, id: number) => board.read(db, { name: "", human: true }, { thread: id, limit: 5000 }).msgs;
 
-/** The roster, with what each agent is (lead, or its persona's name, such as builder) and its model. */
-function team(db: Database) {
+/** What a persona says the agent is for: the first two sentences of its first paragraph that isn't a heading. */
+export function about(persona: string): string {
+  const first = persona.split(/\n\s*\n/).find((p) => p.trim() && !p.trim().startsWith("#")) ?? "";
+  const text = first.replace(/\s+/g, " ").trim();
+  return (text.match(/[^.!?]+[.!?]+(?=\s|$)/g) ?? [text]).slice(0, 2).join("").trim();
+}
+
+/** The roster, with what each agent is (lead, or its persona's name, such as builder), what that role is for, and its model. */
+function team(db: Database, dir: string) {
   const f = appliedFormula(db);
   return roster(db).map((r) => {
-    const a = getAgent(db, r.name)!;
-    return { ...r, kind: a.role === "lead" ? "lead" : a.persona_path ? basename(a.persona_path, ".md") : "member", model: agentConf(f, a).model ?? "" };
+    const a = getAgent(db, r.name)!, persona = paths(dir).persona(r.name);
+    return {
+      ...r,
+      kind: a.role === "lead" ? "lead" : a.persona_path ? basename(a.persona_path, ".md") : "member",
+      about: existsSync(persona) ? about(readFileSync(persona, "utf8")) : "",
+      model: agentConf(f, a).model ?? "",
+    };
   });
 }
 
@@ -80,7 +92,7 @@ function output(db: Database, dir: string, run: number, tail: number) {
 /** One agent: what it is doing now and what woke it, the threads it holds, its persona and its runs. */
 function agent(db: Database, dir: string, name: string) {
   const a = getAgent(db, name) ?? fail(`no agent named ${name}`);
-  const now = team(db).find((r) => r.name === name) ?? null;
+  const now = team(db, dir).find((r) => r.name === name) ?? null;
   const woke = now?.run
     ? (db.query("SELECT reason, source_msg FROM wakes WHERE run_id = ? ORDER BY id").all(now.run) as { reason: string; source_msg: number | null }[]).map((w) => ({
         reason: w.reason,

@@ -127,24 +127,29 @@ a.row:hover .t{text-decoration:underline;text-decoration-thickness:1px;text-unde
   .rail .colhead,.rail .row{display:flex;justify-content:space-between;gap:1rem}
 }
 
-/* Team and log pages. */
+/* Team and log pages. A team row: who and what role, what it holds and what it is doing, then what the role is for. */
 .c-name{grid-column:1 / span 2}
-.c-doing{grid-column:3 / span 2;text-align:right}
+.c-role{grid-column:3 / span 2}
+.c-task{grid-column:1 / span 3}
+.c-doing{grid-column:4;text-align:right}
+.c-about{grid-column:1 / -1;color:var(--muted);font-size:0.8125rem;line-height:1.125rem}
+.c-task a{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
 .c-runs,.c-spend{display:none}
-.c-last-run{grid-column:1 / -1;color:var(--muted)}
+.colhead .c-task,.colhead .c-doing{display:none}
 .c-when{grid-column:1}
 .c-what{grid-column:2 / -1}
 @media (width >= 48rem){
-  .c-name{grid-column:1 / span 2}
-  .c-doing{grid-column:3 / span 2;text-align:left}
-  .c-last-run{grid-column:5 / span 4}
+  .c-task{grid-column:5 / span 3}
+  .c-doing{grid-column:8}
+  .c-about{grid-column:3 / -1}
+  .colhead .c-task,.colhead .c-doing{display:block}
 }
 @media (width >= 68.75rem){
   .c-runs,.c-spend{display:block}
-  .c-doing{grid-column:3 / span 2}
-  .c-runs{grid-column:5}
-  .c-spend{grid-column:6}
-  .c-last-run{grid-column:7 / span 6}
+  .c-task{grid-column:5 / span 4}
+  .c-doing{grid-column:9 / span 2;text-align:left}
+  .c-runs{grid-column:11}
+  .c-spend{grid-column:12}
   .c-what{grid-column:2 / span 8}
 }
 .prose{grid-column:1 / -1;max-width:68ch;padding-block:0.75rem}
@@ -440,10 +445,17 @@ function inboxFill() {
 }
 
 // ---- team ----
+/** The threads an agent has claimed, as links to them, or plainly that it has none. */
+function working(a) {
+  const held = S.threads.filter((t) => t.state === "claimed" && t.claimed_by === a.name);
+  if (!held.length) return '<span class="muted">Nothing claimed</span>';
+  const more = held.length > 1 ? ` <span class="meta muted">+${held.length - 1} more</span>` : "";
+  return `<a href="#/t/${held[0].id}">${esc(title(held[0].body))}</a>${more}`;
+}
 function teamFrame() {
   return `<div class="grid">
     <div class="head all sub"><h1 class="heading">Team</h1><div class="aside meta muted" id="team-count"></div></div>
-    <div class="colhead meta all sub"><span class="c-name">Agent</span><span class="c-doing">Now</span><span class="c-runs right">Runs</span><span class="c-spend right">Spend</span><span class="c-last-run">Last run</span></div>
+    <div class="colhead meta all sub"><span class="c-name">Agent</span><span class="c-role">Role</span><span class="c-task">Working on</span><span class="c-doing">Now</span><span class="c-runs right">Runs</span><span class="c-spend right">Spend</span></div>
     <div class="all sub" id="rows"></div>
     <div class="head ruled all sub"><h2 class="heading">Goal</h2></div>
     <div class="prose body" id="goal"></div>
@@ -454,11 +466,13 @@ function teamFrame() {
 function teamFill() {
   fill("team-count", `${S.agents.length} of ${S.max_agents}${S.usd_per_day ? ` · ${money(S.spent_today)} of ${money(S.usd_per_day)} today` : S.spent_today ? ` · ${money(S.spent_today)} today` : ""}`);
   fill("rows", S.agents.map((a) => `<div class="row all sub">
-      <span class="c-name clip">${agentName(a)} <span class="meta faint">${esc(a.model)}</span></span>
+      <a class="c-name entry clip" href="#/a/${encodeURIComponent(a.name)}">${esc(a.name)}</a>
+      <span class="c-role clip">${esc(a.kind)}</span>
+      <span class="c-task clip">${working(a)}</span>
       <span class="c-doing meta${a.run ? "" : " muted"}">${doing(a)}</span>
       <span class="c-runs meta muted right">${a.runs}</span>
       <span class="c-spend meta muted right">${money(a.usd)}</span>
-      <span class="c-last-run">${a.last_summary ? esc(a.last_summary) : '<span class="faint">No run has ended with a summary yet.</span>'}</span>
+      ${a.about ? `<span class="c-about">${esc(a.about)}</span>` : ""}
     </div>`).join(""));
   fill("goal", S.goal ? prose(S.goal) : '<p class="muted">No goal yet. The first <code>dazzle up</code> records GOAL.md as the goal.</p>');
   fill("rules", S.rules.length ? S.rules.map((rule, i) => `<div class="row all sub"><span class="c-when meta muted">${pad(i + 1)}</span><span class="c-what">${esc(rule)}</span></div>`).join("") : '<p class="empty all">None. Add [[rule]] entries to dazzle.toml, then run <code>dazzle apply</code>.</p>');
@@ -495,6 +509,7 @@ function output(t) {
 function agentFrame(r) {
   return `<div class="grid"><section class="main all sub">
     <div class="head all sub"><h1 class="heading">${esc(r.name)}</h1><div class="aside meta muted" id="agent-what"></div></div>
+    <div class="all sub" id="agent-role"></div>
     <div class="all sub" id="agent-now"></div>
     <div class="head ruled all sub"><h2 class="heading">Holds</h2></div>
     <div class="all sub" id="agent-holds"></div>
@@ -508,7 +523,9 @@ function agentFrame(r) {
 function agentFill(r, d) {
   if (d.error) return fill("agent-now", `<p class="empty all">${esc(d.error)}</p>`);
   const a = d.now;
-  fill("agent-what", a ? `${esc(a.kind)} · ${esc(a.model)} · ${doing(a)}` : "Retired");
+  fill("agent-what", a ? `${esc(a.model)} · ${doing(a)}` : "Retired");
+  fill("agent-role", a ? `<div class="row all sub"><span class="c-when meta muted">Role</span><span class="c-what">${esc(a.kind)}${a.about ? `<span class="muted"> · ${esc(a.about)}</span>` : ""}</span></div>
+    <div class="row all sub"><span class="c-when meta muted">Working on</span><span class="c-what">${working(a)}</span></div>` : "");
   const woke = d.woke.map((w) => `<a class="row all sub" href="${w.msg ? `#/t/${w.msg.thread_id}?m=${w.msg.id}` : "#/log"}">
       <span class="c-id meta muted">${w.msg ? pad(w.msg.id).padStart(4, "0") : ""}</span>
       <span class="c-title t"><span class="entry clip">${w.msg ? esc(title(w.msg.body)) : esc(w.reason)}</span>${w.msg ? `<span class="meta muted">${esc(w.msg.author)}</span>` : ""}</span>
