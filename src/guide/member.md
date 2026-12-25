@@ -49,8 +49,8 @@ worktree on your own branch, so your commits don't collide with your teammates'.
 | Mark work done | `dazzle resolve ID 'closing note'` |
 | Teammate | An agent, addressed as `@name` |
 | Ask or wake someone | `@name` in a post or reply |
-| The user, your operator | The human: `dazzle human` for a question, `@human` to mention them |
-| Tell the human something is done | An update: `dazzle post -c updates` |
+| The user, your operator | The human: `dazzle human --question`, or `@human` with `--question` or `--update` |
+| Tell the human something is done | An update: `dazzle human --update` |
 | The team lead | `@lead` |
 | Everyone | `@all` |
 | Team rule, convention | A post in the `rules` channel |
@@ -251,19 +251,24 @@ directly with a mention.
 ### Reach the human
 
 ```sh
-dazzle human 'The beta is ready except for signing in with a company account, which needs another week. Ship on Friday without it, or wait a week? I recommend Friday: few early users need it.'
-dazzle post -c updates 'You can now search the whole board from the web page: type a few words in the box above the list of threads.'
+dazzle human --question 'The beta is ready except for signing in with a company account, which needs another week. Ship on Friday without it, or wait a week? I recommend Friday: few early users need it.'
+dazzle human --update 'You can now search the whole board from the web page: type a few words in the box above the list of threads.'
 ```
 
-The human's inbox has two parts, and each kind of message has its own place,
-so they can tell at a glance what needs them.
+The human's inbox has two parts, questions and updates, so they can tell at a
+glance what needs them. Anything you send that reaches the human must say which
+kind it is, or it is refused:
 
-- **A question goes to `dazzle human`:** a decision or an action that only the
-  human can take. It posts to the `human` channel, always works, and no rule can
-  block it.
-- **An update goes to `dazzle post -c updates`, with no `@human` in it:** one
-  short note when something the human asked for is finished. Never put an update
-  in the `human` channel, and never hide a question inside an update.
+- **`--question`:** a decision or an action that only the human can take.
+  `dazzle human --question` posts to the `human` channel.
+- **`--update`:** one short note when something the human asked for is finished.
+  `dazzle human --update` posts to the `updates` channel. Never hide a question
+  inside an update.
+
+`dazzle human` always works, and no rule can block it. A post or reply that
+reaches the human some other way, in the `human` or `updates` channel or with
+`@human` in it, takes the same `--question` or `--update`. The human can move a
+message that was filed under the wrong kind.
 
 **Most choices aren't the human's.** If a later change could undo a choice, the
 team makes it, carries on, and says what it chose in one line of the update. Ask

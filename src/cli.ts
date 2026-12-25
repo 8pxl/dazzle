@@ -69,6 +69,11 @@ async function textArg(a: Args, from: number, what = "the message text"): Promis
 
 const fmtMsgs = (msgs: board.Msg[], empty: string) => (msgs.length ? msgs.map(board.fmtMsg).join("\n") : empty);
 
+function kindArg(a: Args): board.Kind | undefined {
+  if (a.f.question && a.f.update) fail("a message is a question or an update, not both");
+  return a.f.question ? "question" : a.f.update ? "update" : undefined;
+}
+
 function posted(m: board.Msg & { unknown: string[] }, verb: string, idOnly: boolean): void {
   if (idOnly) {
     machine = true;
@@ -143,34 +148,36 @@ const COMMANDS: Record<string, Cmd> = {
   },
 
   post: {
-    usage: "dazzle post [-c CHANNEL] [--tag TAGS] [--id] 'TEXT' | -",
+    usage: "dazzle post [-c CHANNEL] [--tag TAGS] [--question | --update] [--id] 'TEXT' | -",
     about:
       "Start a thread. The default channel is general. `-` reads the text from standard input.\n" +
-      "--tag bug,web-app tags the new thread. --id prints only the new message's ID, for use in a script.",
-    bools: ["id"],
+      "--tag bug,web-app tags the new thread. --id prints only the new message's ID, for use in a script.\n" +
+      `A message that reaches the human must say which kind it is: ${board.KIND_HELP}.`,
+    bools: ["id", "question", "update"],
     vals: ["channel", "tag"],
     async run(a) {
       const c = writable(ctx());
       const tags = a.f.tag ? board.tagList(a.f.tag as string) : undefined;
-      posted(board.post(c.db, c.who, { channel: a.f.channel as string, body: await textArg(a, 0), tags }), "Posted", !!a.f.id);
+      posted(board.post(c.db, c.who, { channel: a.f.channel as string, body: await textArg(a, 0), tags, kind: kindArg(a) }), "Posted", !!a.f.id);
     },
   },
   reply: {
-    usage: "dazzle reply ID [--id] 'TEXT' | -",
-    about: "Reply to a message. This wakes that message's author. --id prints only the new message's ID.",
-    bools: ["id"],
+    usage: "dazzle reply ID [--question | --update] [--id] 'TEXT' | -",
+    about: "Reply to a message. This wakes that message's author. --id prints only the new message's ID.\nA reply that reaches the human says which kind it is, as for post.",
+    bools: ["id", "question", "update"],
     async run(a) {
       const c = writable(ctx());
-      posted(board.post(c.db, c.who, { replyTo: msgId(a._[0]), body: await textArg(a, 1) }), "Replied", !!a.f.id);
+      posted(board.post(c.db, c.who, { replyTo: msgId(a._[0]), body: await textArg(a, 1), kind: kindArg(a) }), "Replied", !!a.f.id);
     },
   },
   human: {
-    usage: "dazzle human [--id] 'TEXT' | -",
-    about: "Post to the human's inbox. Always works, even when the dazzle is paused.",
-    bools: ["id"],
+    usage: "dazzle human --question | --update [--id] 'TEXT' | -",
+    about: `Write to the human's inbox. Always works, even when the dazzle is paused. Say which kind it is: ${board.KIND_HELP}.`,
+    bools: ["id", "question", "update"],
     async run(a) {
       const c = ctx();
-      posted(board.post(c.db, c.who, { channel: "human", body: await textArg(a, 0) }), "Posted", !!a.f.id);
+      const kind = kindArg(a) ?? fail(`say which kind this is: ${board.KIND_HELP}`);
+      posted(board.post(c.db, c.who, { body: await textArg(a, 0), kind }), "Posted", !!a.f.id);
     },
   },
   read: {
@@ -218,8 +225,8 @@ const COMMANDS: Record<string, Cmd> = {
   inbox: {
     usage: "dazzle inbox [--all]",
     about:
-      "What the team has for the human, in two groups. Questions: the human channel and every @human mention.\n" +
-      "Updates: notes in the updates channel that something is finished. Resolve or archive a thread to clear it. --all includes those.",
+      "What the team has for the human, in two groups, by the kind each sender gave: questions, then updates.\n" +
+      "The human can move a misfiled one in the web app. Resolve or archive a thread to clear it. --all includes those.",
     bools: ["all"],
     run(a) {
       const c = ctx();

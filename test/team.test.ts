@@ -109,7 +109,7 @@ test("the wake packet says how long ago things happened", async () => {
   try {
     at("08:50");
     const quagga = { name: "quagga", human: false };
-    board.post(d.db, quagga, { channel: "updates", body: "The login page is fixed." }); // notes, not work: left out
+    board.post(d.db, quagga, { kind: "update", body: "The login page is fixed." }); // notes, not work: left out
     board.post(d.db, quagga, { channel: "rules", body: "Rebase before merging." });
     at("09:00");
     const unanswered = board.post(d.db, kei, { body: "Ship it Friday?" });

@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { retire } from "../src/agents";
 import * as board from "../src/board";
-import { openDb } from "../src/db";
+import { openDb, SCHEMA_VERSION } from "../src/db";
 import { appliedFormula } from "../src/formula";
 import { paths } from "../src/dir";
 import { cleanup, dz, mk } from "./helpers";
@@ -42,7 +42,7 @@ test("posts wake the right people", async () => {
   const fromHuman = board.post(d.db, human, { channel: "ideas", body: "what about dark mode?" });
   expect(wakes(fromHuman.id)).toEqual(["quagga:human"]); // any human post wakes the lead
 
-  const toHuman = board.post(d.db, as("pike"), { channel: "human", body: "need a decision" });
+  const toHuman = board.post(d.db, as("pike"), { channel: "human", body: "need a decision", kind: "question" });
   expect(wakes(toHuman.id)).toEqual(["human:mention"]);
   const reply = board.post(d.db, human, { replyTo: toHuman.id, body: "ship it" });
   expect(wakes(reply.id)).toEqual(["pike:reply", "quagga:human"]);
@@ -254,8 +254,14 @@ test("the CLI: post from stdin, json fields, the inbox, read-only sql", async ()
   expect((await dz(d, ["post", "hello team", "--json"])).json().author).toBe("kei");
   expect((await dz(d, ["post", "x"], { env: { DAZZLE_AGENT: "pike", DAZZLE_TOKEN: "wrong" } })).err).toContain("DAZZLE_TOKEN doesn't match");
 
-  await dz(d, ["human", "Need a decision: ship Friday?"], { as: "pike" });
-  await dz(d, ["post", "-c", "work", "fyi @human the build is green"], { as: "pike" });
+  // What reaches the human must say which kind it is; the refusal explains the two.
+  const bare = await dz(d, ["human", "Need a decision: ship Friday?"], { as: "pike" });
+  expect([bare.code, bare.err.trim().split("\n").length]).toEqual([1, 1]);
+  expect(bare.err).toContain("--question for a decision or an action only the human can take, --update for a short note");
+  expect((await dz(d, ["post", "-c", "work", "fyi @human the build is green"], { as: "pike" })).err).toContain("say which kind it is");
+  expect((await dz(d, ["human", "--question", "--update", "x"], { as: "pike" })).err).toContain("not both");
+  await dz(d, ["human", "--question", "Need a decision: ship Friday?"], { as: "pike" });
+  await dz(d, ["post", "-c", "work", "--update", "fyi @human the build is green"], { as: "pike" });
   const inbox = await dz(d, ["inbox"]);
   expect(inbox.out).toContain("Need a decision: ship Friday?");
   expect(inbox.out).toContain("fyi @human the build is green");
@@ -276,24 +282,44 @@ test("the CLI: post from stdin, json fields, the inbox, read-only sql", async ()
   // Paused: agents can't write, but can always reach the human.
   await dz(d, ["pause"]);
   expect((await dz(d, ["post", "x"], { as: "pike" })).err).toContain("paused");
-  expect((await dz(d, ["human", "still here"], { as: "pike" })).code).toBe(0);
+  expect((await dz(d, ["human", "--update", "still here"], { as: "pike" })).code).toBe(0);
   expect((await dz(d, ["pause"], { as: "pike" })).err).toContain("only the human");
   expect((await dz(d, ["bogus"])).err).toContain('unknown command "bogus"');
   expect((await dz(d, ["read", "--bogus"])).err).toContain("unknown option --bogus");
 }, 30_000);
 
-test("the inbox: questions first, then updates, each with its own limit", async () => {
+test("the inbox: questions first, then updates, by the kind each sender gave, each with its own limit", async () => {
   const d = await mk({ agents: ["pike"] });
   const pike = as("pike");
   const empty = await dz(d, ["inbox"]);
   expect(empty.out).toStartWith("Questions\nNothing is waiting on you.\n\nUpdates\nNo updates.\n");
 
-  for (let i = 0; i < 3; i++) board.post(d.db, pike, { channel: "updates", body: `done ${i}` });
-  const ask = board.post(d.db, pike, { channel: "human", body: "Ship Friday?" });
-  const mention = board.post(d.db, pike, { channel: "work", body: "fyi @human the build is green" });
+  // A kind with no channel picks one; the kind, not the channel, decides the group.
+  for (let i = 0; i < 3; i++) expect(board.post(d.db, pike, { kind: "update", body: `done ${i}` }).channel).toBe("updates");
+  const ask = board.post(d.db, pike, { kind: "question", body: "Ship Friday?" });
+  expect([ask.channel, ask.for_human]).toEqual(["human", "question"]);
+  const mention = board.post(d.db, pike, { channel: "work", kind: "question", body: "fyi @human the build is green" });
+  const misfiled = board.post(d.db, pike, { channel: "human", kind: "update", body: "the guide changed" });
   board.post(d.db, human, { channel: "updates", body: "the human's own post" });
+  expect(board.post(d.db, human, { channel: "human", kind: "update", body: "a note to self" }).for_human).toBeNull(); // the human's posts carry no kind
+  expect(() => board.post(d.db, pike, { replyTo: ask.id, body: "any news?" })).toThrow("say which kind it is");
   const box = board.inbox(d.db, false, 2);
-  expect(box.map((m) => [m.body, m.update])).toEqual([["Ship Friday?", false], ["fyi @human the build is green", false], ["done 1", true], ["done 2", true]]);
+  expect(box.map((m) => [m.body, m.update])).toEqual([["Ship Friday?", false], ["fyi @human the build is green", false], ["done 2", true], ["the guide changed", true]]);
+
+  // Messages from before kinds were stored keep their old grouping, by channel.
+  d.db.run("UPDATE messages SET for_human = NULL WHERE id IN (?, ?)", [ask.id, misfiled.id]);
+  expect(board.inbox(d.db, false).filter((m) => m.update).map((m) => m.body)).toEqual(["done 0", "done 1", "done 2"]);
+  d.db.run("UPDATE messages SET for_human = 'question' WHERE id = ?", [ask.id]);
+
+  // The human moves a misfiled message; only its kind changes, and the log says so.
+  const before = d.db.query("SELECT body, channel, author, created_at FROM messages WHERE id = ?").get(misfiled.id);
+  expect(() => board.setKind(d.db, pike, misfiled.id, "update")).toThrow("only the human");
+  board.setKind(d.db, human, misfiled.id, "update");
+  expect(board.getMsg(d.db, misfiled.id).for_human).toBe("update");
+  expect(d.db.query("SELECT body, channel, author, created_at FROM messages WHERE id = ?").get(misfiled.id)).toEqual(before);
+  expect(d.db.query("SELECT body FROM messages WHERE channel = 'log' ORDER BY id DESC LIMIT 1").get()).toEqual({ body: `kei moved #${misfiled.id} to updates` });
+  board.setKind(d.db, human, misfiled.id, "question");
+  expect(board.inbox(d.db, false).filter((m) => !m.update).map((m) => m.body)).toContain("the guide changed");
 
   const out = (await dz(d, ["inbox"])).out;
   expect(out.indexOf("Questions\n")).toBe(0);
@@ -301,6 +327,7 @@ test("the inbox: questions first, then updates, each with its own limit", async 
   expect(out.indexOf("\nUpdates\n")).toBeLessThan(out.indexOf("done 0"));
   board.archive(d.db, human, ask.id);
   board.archive(d.db, human, mention.id);
+  board.archive(d.db, human, misfiled.id);
   expect((await dz(d, ["inbox"])).out).toContain("Questions\nNothing is waiting on you.\n\nUpdates\n#");
 });
 
@@ -338,15 +365,16 @@ test("tags label a thread: set when posting, added and removed later, logged, an
 test("a board from before tags opens with every message as it was, and can be tagged", async () => {
   const d = await mk({ agents: ["pike"] });
   const m = board.post(d.db, as("pike"), { body: "Written before tags existed." });
-  d.db.exec("DROP TABLE tags; PRAGMA user_version = 1"); // the board as the previous version left it
+  d.db.exec("DROP TABLE tags; ALTER TABLE messages DROP COLUMN for_human; PRAGMA user_version = 1"); // the board as that version left it
   const before = d.db.query("SELECT * FROM messages ORDER BY id").all();
   d.db.close();
   // Commands that start at once all upgrade the board: one does, and the rest find it done.
   const opened = await Promise.all(Array.from({ length: 6 }, () => dz(d, ["read"])));
   expect(opened.map((r) => [r.code, r.err.trim()])).toEqual(Array.from({ length: 6 }, () => [0, ""]));
   d.db = openDb(paths(d.dir).db);
-  expect(d.db.query("PRAGMA user_version").get()).toEqual({ user_version: 2 });
-  expect(d.db.query("SELECT * FROM messages ORDER BY id").all()).toEqual(before);
+  expect(d.db.query("PRAGMA user_version").get()).toEqual({ user_version: SCHEMA_VERSION });
+  // Every later column is added empty: what was written stays as it was.
+  expect(d.db.query("SELECT * FROM messages ORDER BY id").all()).toEqual(before.map((r: any) => ({ ...r, for_human: null })));
   expect(board.tag(d.db, as("pike"), m.id, ["old"]).tags).toEqual(["old"]);
 });
 

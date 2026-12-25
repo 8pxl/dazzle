@@ -3,10 +3,10 @@ import type { Database } from "bun:sqlite";
 import type { Formula } from "./formula";
 import { fmtTime } from "./time";
 
-type Row = { id: number; thread_id: number; channel: string; author: string; body: string; reply_to: number | null; kind: string; mentions: string; created_at: string; state: string | null; claimed_by: string | null };
+type Row = { id: number; thread_id: number; channel: string; author: string; body: string; reply_to: number | null; kind: string; for_human: string | null; mentions: string; created_at: string; state: string | null; claimed_by: string | null };
 
 export function exportBoard(db: Database, f: Formula) {
-  const messages = (db.query("SELECT id, thread_id, channel, author, body, reply_to, kind, mentions, created_at, state, claimed_by FROM messages ORDER BY id").all() as Row[]).map((m) => ({ ...m, mentions: JSON.parse(m.mentions) as string[] }));
+  const messages = (db.query("SELECT id, thread_id, channel, author, body, reply_to, kind, for_human, mentions, created_at, state, claimed_by FROM messages ORDER BY id").all() as Row[]).map((m) => ({ ...m, mentions: JSON.parse(m.mentions) as string[] }));
   return {
     dazzle: f.name,
     exported_at: new Date().toISOString(),

@@ -265,7 +265,7 @@ test("nothing wakes while paused or over the spend cap", async () => {
   await sleep(500);
   expect(runs(d, "pike").length).toBe(1);
   expect((await dz(d, ["post", "x"], { as: "pike" })).err).toContain("out of budget");
-  expect((await dz(d, ["human", "still reachable"], { as: "pike" })).code).toBe(0);
+  expect((await dz(d, ["human", "--question", "still reachable"], { as: "pike" })).code).toBe(0);
   expect(d.db.query("SELECT count(*) AS n FROM messages WHERE channel = 'human' AND body LIKE 'Today''s spend cap is reached%'").get()).toEqual({ n: 1 });
 }, 30_000);
 

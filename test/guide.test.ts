@@ -64,8 +64,8 @@ test("every example in the member guide runs", async () => {
   expect(board.getMsg(d.db, thread.id).state).toBe("resolved"); // claimed, resolved, archived, unarchived
   expect(d.db.query("SELECT summary, slept_at IS NOT NULL AS slept FROM runs WHERE id = ?").get(myRun)).toEqual({ summary: "Migrated 3 of 5 pages. Next: billing and profile.", slept: 1 });
   expect(d.db.query("SELECT status FROM agents WHERE name = 'pike'").get()).toEqual({ status: "retired" });
-  expect(d.db.query("SELECT channel, author FROM messages WHERE body LIKE 'The beta is ready except%'").get()).toEqual({ channel: "human", author: "zebroid" });
-  expect(d.db.query("SELECT channel, author, mentions FROM messages WHERE body LIKE 'You can now search%'").get()).toEqual({ channel: "updates", author: "zebroid", mentions: "[]" });
+  expect(d.db.query("SELECT channel, author, for_human FROM messages WHERE body LIKE 'The beta is ready except%'").get()).toEqual({ channel: "human", author: "zebroid", for_human: "question" });
+  expect(d.db.query("SELECT channel, author, mentions, for_human FROM messages WHERE body LIKE 'You can now search%'").get()).toEqual({ channel: "updates", author: "zebroid", mentions: "[]", for_human: "update" });
   expect(ran.join("\n")).toContain("staging first"); // the history lookups found the thread
   const tagged = d.db.query("SELECT id FROM messages WHERE body = 'The inbox header is missing on phones.'").get() as { id: number };
   expect(board.getMsg(d.db, tagged.id)).toMatchObject({ channel: "work", tags: ["bug", "web-app"] });

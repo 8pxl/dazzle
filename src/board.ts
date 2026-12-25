@@ -13,6 +13,7 @@ export type Msg = {
   body: string;
   reply_to: number | null;
   kind: "post" | "system";
+  for_human: Kind | null; // what the sender said a message for the human is
   mentions: string[];
   created_at: string;
   state: string | null; // the thread's state, on every message of the thread
@@ -22,6 +23,10 @@ export type Msg = {
   last_id?: number;
   last_at?: string;
 };
+
+/** What a message for the human is: a question needs them, an update tells them something is done. */
+export type Kind = "question" | "update";
+export const KIND_HELP = "--question for a decision or an action only the human can take, --update for a short note that something they asked for is done";
 
 /** Who is acting. The human's `name` is their handle; in mentions and wakes they are always "human". */
 export type Who = { name: string; human: boolean; run?: number | null };
@@ -41,7 +46,7 @@ export function team(db: Database): Team {
 }
 
 // A message `m` with its thread's first message `r`, which carries the thread's state.
-const COLUMNS = `SELECT m.id, m.thread_id, m.channel, m.author, m.body, m.reply_to, m.kind, m.mentions, m.created_at,
+const COLUMNS = `SELECT m.id, m.thread_id, m.channel, m.author, m.body, m.reply_to, m.kind, m.for_human, m.mentions, m.created_at,
   r.state, r.claimed_by, (SELECT json_group_array(tag) FROM (SELECT tag FROM tags t WHERE t.thread_id = r.id ORDER BY tag)) AS tags`;
 const JOIN = "messages m JOIN messages r ON r.id = m.thread_id";
 const SELECT = `${COLUMNS} FROM ${JOIN}`;
@@ -97,19 +102,26 @@ export function notice(db: Database, channel: string, body: string, wake: string
 /** The audit log: a system message in the `log` channel. */
 export const log = (db: Database, body: string, wake: string[] = []) => notice(db, "log", body, wake);
 
-/** Post a message or a reply, record its mentions and enqueue the wakes it causes. */
-export function post(db: Database, who: Who, o: { channel?: string; body: string; replyTo?: number; tags?: string[] }): Msg & { unknown: string[] } {
+/**
+ * Post a message or a reply, record its mentions and enqueue the wakes it causes. An agent's message
+ * that reaches the human (in `human` or `updates`, or mentioning them) must say which kind it is; a
+ * kind with no channel picks one: `human` for a question, `updates` for an update.
+ */
+export function post(db: Database, who: Who, o: { channel?: string; body: string; replyTo?: number; tags?: string[]; kind?: Kind }): Msg & { unknown: string[] } {
   const body = o.body.trim();
   if (!body) fail("the message is empty");
   return db
     .transaction(() => {
       const parent = o.replyTo === undefined ? null : getMsg(db, o.replyTo);
-      const channel = parent ? parent.channel : cleanChannel(o.channel ?? "general");
+      const channel = parent ? parent.channel : cleanChannel(o.channel ?? (o.kind === "question" ? "human" : o.kind === "update" ? "updates" : "general"));
       const t = team(db);
       const { names, unknown } = resolveMentions(body, t);
+      const kind = who.human ? null : (o.kind ?? null);
+      if (!who.human && !kind && (channel === "human" || channel === "updates" || names.includes("human")))
+        fail(`this reaches the human, so say which kind it is: ${KIND_HELP}`);
       const { lastInsertRowid } = db.run(
-        "INSERT INTO messages (thread_id, channel, author, body, reply_to, mentions, run_id, created_at, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [parent?.thread_id ?? 0, channel, who.name, body, parent?.id ?? null, JSON.stringify(names), who.run ?? null, now(), parent ? null : "open"],
+        "INSERT INTO messages (thread_id, channel, author, body, reply_to, mentions, run_id, created_at, state, for_human) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [parent?.thread_id ?? 0, channel, who.name, body, parent?.id ?? null, JSON.stringify(names), who.run ?? null, now(), parent ? null : "open", kind],
       );
       const id = Number(lastInsertRowid);
       if (!parent) db.run("UPDATE messages SET thread_id = id WHERE id = ?", [id]);
@@ -118,7 +130,7 @@ export function post(db: Database, who: Who, o: { channel?: string; body: string
       // Who this wakes, and why. A later reason replaces an earlier one for the same person.
       const wakes = new Map<string, string>();
       if (who.human && t.lead) wakes.set(t.lead, "human");
-      if (channel === "human") wakes.set("human", "mention");
+      if (channel === "human" || kind) wakes.set("human", "mention");
       if (parent && parent.kind === "post") wakes.set(t.all.has(parent.author) ? parent.author : "human", "reply");
       for (const n of names) wakes.set(n, "mention");
       wakes.delete(key(who));
@@ -362,10 +374,13 @@ export function setCursor(db: Database, agent: string, channel: string, id: numb
   db.run("INSERT INTO cursors (agent, channel, last_id) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET last_id = max(last_id, excluded.last_id)", [agent, channel, id]);
 }
 
+// A message from before kinds were stored is grouped by where it was sent: in `updates` an update,
+// in `human` or mentioning the human a question. Messages with a kind are grouped by it alone.
+const LEGACY = "(m.for_human IS NULL AND m.channel != 'updates' AND (m.channel = 'human' OR EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value = 'human')))";
+
 /**
  * The human's inbox, in two groups, each newest last and each with its own limit so neither crowds
- * out the other. Questions: what others wrote in the `human` channel, plus anything elsewhere that
- * mentions them. Updates (`update: true`): what others posted to the `updates` channel.
+ * out the other: questions, then updates (`update: true`), by the kind their sender gave them.
  */
 export function inbox(db: Database, all: boolean, limit = 50): (Msg & { new: boolean; update: boolean })[] {
   const group = (where: string, update: boolean) =>
@@ -378,7 +393,22 @@ export function inbox(db: Database, all: boolean, limit = 50): (Msg & { new: boo
       .reverse()
       .map((r) => ({ ...row(r), new: !!r.new, update }));
   return [
-    ...group("m.channel != 'updates' AND (m.channel = 'human' OR EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value = 'human'))", false),
-    ...group("m.channel = 'updates'", true),
+    ...group(`(${LEGACY} OR m.for_human = 'question')`, false),
+    ...group("(m.for_human = 'update' OR (m.for_human IS NULL AND m.channel = 'updates'))", true),
   ];
+}
+
+/** The human moves a message between their questions and their updates, when its sender filed it wrong. */
+export function setKind(db: Database, who: Who, id: number, kind: Kind): Msg {
+  if (!who.human) fail("only the human can refile a message");
+  if (kind !== "question" && kind !== "update") fail(`a message for the human is a question or an update, not "${kind}"`);
+  return db
+    .transaction(() => {
+      const m = getMsg(db, id);
+      if (m.kind !== "post" || m.author === who.name) fail(`#${id} isn't a message for you`);
+      db.run("UPDATE messages SET for_human = ? WHERE id = ?", [kind, id]);
+      log(db, `${who.name} moved #${id} to ${kind === "update" ? "updates" : "questions"}`);
+      return getMsg(db, id);
+    })
+    .immediate();
 }

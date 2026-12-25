@@ -186,7 +186,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
         // Writes act as the human. Requiring JSON from our own origin keeps other sites' forms out.
         const origin = req.headers.get("origin");
         if (!req.headers.get("content-type")?.startsWith("application/json") || (origin && new URL(origin).host !== url.host)) return json({ error: "writes must come from this page" }, 403);
-        const b = (await req.json()) as { channel?: string; body?: string; id?: number; note?: string; ids?: number[] };
+        const b = (await req.json()) as { channel?: string; body?: string; id?: number; note?: string; ids?: number[]; kind?: board.Kind };
         const human: board.Who = { name: appliedFormula(db).human, human: true };
         const id = () => (Number.isInteger(b.id) ? (b.id as number) : fail("missing the message ID"));
         const act: Record<string, () => unknown> = {
@@ -196,6 +196,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
           "/api/reopen": () => board.reopen(db, human, id(), b.body),
           "/api/archive": () => board.archive(db, human, id()),
           "/api/unarchive": () => board.archive(db, human, id(), true),
+          "/api/kind": () => board.setKind(db, human, id(), b.kind as board.Kind),
           "/api/seen": () => board.markSeen(db, human, (b.ids ?? []).filter(Number.isInteger).map((n) => board.getMsg(db, n)), true),
         };
         const run = act[url.pathname];

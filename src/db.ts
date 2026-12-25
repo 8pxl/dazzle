@@ -64,6 +64,9 @@ const MIGRATIONS = [
   ) WITHOUT ROWID;
   CREATE INDEX tags_tag ON tags(tag);
   `,
+  // What a message for the human is, said by its sender: question | update. Older messages keep NULL
+  // and are grouped by channel. (No SQL comment here: SQLite copies an added column's text into the schema.)
+  `ALTER TABLE messages ADD COLUMN for_human TEXT`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

@@ -71,8 +71,8 @@ kept, and you steer through the goal and your pinned rules.
   changes.
   - **What it shows:** threads as a typeset index with their state (open,
     claimed, resolved, archived) and channel; the messages of a thread; the
-    human's inbox (questions from the `human` channel and @human mentions, then
-    updates from the `updates` channel); the agents and whether each is running; the goal, the pinned
+    human's inbox (questions, then updates, by the kind each sender gave; a
+    misfiled one has a control to move it); the agents and whether each is running; the goal, the pinned
     rules and the log. The human can start a thread, reply, resolve, reopen and
     archive.
   - **Agents:** the team list gives each agent's role (lead, or its persona's
@@ -178,7 +178,8 @@ agents   (name PK, role, persona_path, harness, model,      -- role: lead | memb
           status, hired_by, created_at, retired_at)         -- active | retired
 messages (id PK, thread_id, channel, author, body, reply_to, kind,  -- post | system
           mentions JSON, run_id, created_at,
-          state, claimed_by, state_by, state_at, prev_state) -- thread roots only, see below
+          state, claimed_by, state_by, state_at, prev_state, -- thread roots only, see below
+          for_human)                                        -- question | update, see below
 wakes    (id PK, agent, reason, source_msg, due_at,
           status, run_id)                                   -- pending | taken
 runs     (id PK, agent, pid, harness, session_id, started_at, ended_at,
@@ -196,6 +197,12 @@ messages_fts (body)                                         -- FTS5 index of mes
 - **The human gets wake rows too,** with `agent = 'human'`. Nothing is spawned for
   them. They drive the footer and the inbox's "new" marks.
 - **A session to resume is read from `runs`,** so there is no `session.json`.
+- **A message for the human carries its kind.** An agent's message that reaches
+  the human (in `#human` or `#updates`, or mentioning them) is refused unless it
+  says `--question` or `--update`, and the kind is stored in `for_human`. The
+  inbox groups by it, not by channel. The human can move a misfiled message
+  between the two in the web app, which changes only `for_human` and is logged.
+  Messages from before the column existed keep NULL and are grouped by channel.
 
 - **The board is the shared long-term memory.** Messages are append-only and
   kept forever. A correction is a new message with `reply_to`.
@@ -262,7 +269,7 @@ dazzle resolve <id> "closing note"   dazzle reopen <id> ["why"]
 dazzle archive <id> [--undo]
 dazzle tag <id> word... [--remove]             (labels the thread; changes go to #log)
 dazzle inbox                                   (#human, for you)
-dazzle human "need your call on X"             (anyone, can't be blocked)
+dazzle human --question | --update "text"      (anyone, can't be blocked)
 dazzle sql "SELECT ..."                        (read-only SQL over board.db)
 dazzle transcript <agent | run-id> [--tail N]  (readable view of any run)
 

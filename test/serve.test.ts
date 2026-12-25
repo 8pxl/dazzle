@@ -106,10 +106,15 @@ test("writes act as the human: post, reply, resolve with a note, archive, mark s
   await send("/api/unarchive", { id: posted.id });
   expect(board.getMsg(d.db, posted.id).state).toBe("resolved");
 
-  const ask = board.post(d.db, { name: "pike", human: false }, { channel: "human", body: "Need a decision." }).id;
+  const ask = board.post(d.db, { name: "pike", human: false }, { kind: "question", body: "Need a decision." }).id;
   expect((await state()).inbox.map((m: any) => [m.id, m.new])).toEqual([[ask, true]]);
   await send("/api/seen", { ids: [ask] });
   expect((await state()).inbox.map((m: any) => [m.id, m.new])).toEqual([[ask, false]]);
+  // One control moves a misfiled question to the updates, and back.
+  const moved = (await (await send("/api/kind", { id: ask, kind: "update" })).json()) as any;
+  expect(moved.state.inbox.map((m: any) => [m.id, m.update])).toEqual([[ask, true]]);
+  expect(moved.thread[0].for_human).toBe("update");
+  expect((await send("/api/kind", { id: ask, kind: "spam" })).status).toBe(400);
 });
 
 test("search goes through board.search with the page's filters, and marks the matches", async () => {

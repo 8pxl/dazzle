@@ -67,8 +67,10 @@ dazzle serve
 - **`status` shows each agent** as running or idle, with its next wake and the
   summary of its last run.
 - **`inbox` shows the team's questions for the human, then its updates:** short
-  notes, posted to the `updates` channel, that something asked for is done. Reply with
-  `dazzle reply ID 'text'`. Resolve or archive a thread to clear it from the inbox.
+  notes that something asked for is done. Agents must say which kind each message
+  is when they send it; if one is filed wrong, open it in the web app and use
+  **Move to Updates** (or **Move to Questions**). Reply with `dazzle reply ID 'text'`.
+  Resolve or archive a thread to clear it from the inbox.
 - **`read -c log` is the audit trail:** hires, claims, state changes, crashes and
   every run's summary.
 - **`transcript NAME` shows a run in full:** what the agent was told, its
