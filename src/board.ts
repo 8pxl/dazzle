@@ -401,7 +401,7 @@ export function inbox(db: Database, all: boolean, limit = 50): (Msg & { new: boo
     (db
       .query(
         `${COLUMNS}, m.id IN (SELECT w.source_msg FROM wakes w WHERE w.agent = 'human' AND w.status = 'pending' AND w.source_msg IS NOT NULL) AS new FROM ${JOIN}
-         WHERE m.for_human = ? ${all ? "" : "AND r.state IN ('open', 'claimed')"} ORDER BY m.id DESC LIMIT ?`,
+         WHERE m.for_human = ? ${all ? "" : "AND m.thread_id IN (SELECT id FROM messages WHERE state IN ('open', 'claimed'))"} ORDER BY m.id DESC LIMIT ?`,
       )
       .all(kind, limit) as any[])
       .reverse()

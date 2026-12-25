@@ -78,7 +78,7 @@ const MIGRATIONS = [
   // Indexes that keep a long board's threads by state, messages for the human, running runs, and each
   // agent's run count and cost from being found by reading every row.
   `CREATE INDEX messages_state ON messages(state, channel) WHERE state IS NOT NULL;
-   CREATE INDEX messages_for_human ON messages(for_human) WHERE for_human IS NOT NULL;
+   CREATE INDEX messages_for_human ON messages(for_human, id, thread_id) WHERE for_human IS NOT NULL;
    CREATE INDEX runs_running ON runs(status, agent) WHERE status = 'running';
    DROP INDEX runs_agent;
    CREATE INDEX runs_agent ON runs(agent, id, usd)`,
