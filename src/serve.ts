@@ -12,7 +12,7 @@ import aspekta from "./fonts/AspektaVF.woff2" with { type: "file" };
 import geistMono from "./fonts/GeistMono.woff2" with { type: "file" };
 import { agentConf, appliedFormula } from "./formula";
 import { supervisorPid } from "./supervisor";
-import { transcript } from "./transcript";
+import { follow } from "./transcript";
 import page from "./ui.html" with { type: "text" };
 import { spentToday } from "./wakes";
 
@@ -83,12 +83,6 @@ function team(db: Database, dir: string) {
   });
 }
 
-/** A run's output as `dazzle transcript --tail` gives it, without the prompt. */
-function output(db: Database, dir: string, run: number, tail: number) {
-  const { prompt: _, ...t } = transcript(db, dir, String(run), tail);
-  return t;
-}
-
 const NOTE_CHARS = 100_000; // a note longer than this is cut short on the page
 
 /**
@@ -123,7 +117,7 @@ function agent(db: Database, dir: string, name: string) {
   const persona = paths(dir).persona(name);
   return {
     name, status: a.status, now, woke,
-    live: now?.run ? output(db, dir, now.run, 30) : null,
+    live: now?.run ? follow(db, dir, now.run, 30) : null,
     holds: board.read(db, { name, human: false }, { state: "mine", limit: 100 }).msgs,
     persona: existsSync(persona) ? readFileSync(persona, "utf8") : "",
     notes: notes(dir, name),
@@ -172,7 +166,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
           const who = url.pathname.match(/^\/api\/agent\/([a-z][a-z0-9_-]*)$/);
           if (who) return json(agent(db, dir, who[1]!));
           const run = url.pathname.match(/^\/api\/run\/(\d+)$/);
-          if (run) return json(output(db, dir, Number(run[1]), 300));
+          if (run) return json(follow(db, dir, Number(run[1]), 300));
           return new Response("not found", { status: 404 });
         }
         if (req.method !== "POST") return new Response("method not allowed", { status: 405 });

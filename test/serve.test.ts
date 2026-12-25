@@ -1,10 +1,11 @@
 // `dazzle serve`: what the page is given, and who is allowed to write through it.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as board from "../src/board";
 import { paths } from "../src/dir";
 import { serve } from "../src/serve";
+import { transcript } from "../src/transcript";
 import { CLI, cleanup, type Dazzle, dz, mk, says } from "./helpers";
 
 // These tests start real processes, which is slow on a busy machine. Bun's five seconds failed them for being slow, not wrong.
@@ -214,6 +215,46 @@ test("an agent's page: what it is, what woke its run, the newest output, what it
   expect((await get("/api/agent/quagga")).live).toBeNull(); // not running
   expect((await get("/api/agent/nobody")).status).toBe(400);
   expect((await get("/api/run/999")).status).toBe(400);
+});
+
+test("a run's page follows its log as it grows, is cut short or is replaced, and shows what a full read would", async () => {
+  const { d, url } = await open();
+  const event = (text: string) => JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } }) + "\n";
+  const item = (text: string) => JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } }) + "\n";
+  for (const [harness, line] of [["claude-code", event], ["codex", item], ["command", (t: string) => t + "\n"]] as const) {
+    const id = Number(d.db.run("INSERT INTO runs (agent, harness, started_at, status) VALUES ('pike', ?, ?, 'running')", [harness, new Date().toISOString()]).lastInsertRowid);
+    const log = paths(d.dir).run("pike", id, "jsonl");
+    mkdirSync(dirname(log), { recursive: true });
+    // The agent's page and the run's page ask by turns, for 30 lines and for 300.
+    const same = async (last?: string) => {
+      const whole = transcript(d.db, d.dir, String(id), 300), end = transcript(d.db, d.dir, String(id), 30);
+      if (last !== undefined) expect(whole.lines.at(-1)).toBe(last);
+      const a = (await (await fetch(`${url}/api/agent/pike`)).json()) as any, r = (await (await fetch(`${url}/api/run/${id}`)).json()) as any;
+      expect([a.live.lines, a.live.omitted]).toEqual([end.lines, end.omitted!]);
+      expect([r.lines, r.omitted]).toEqual([whole.lines, whole.omitted!]);
+    };
+    await same(); // no log yet
+    writeFileSync(log, "");
+    await same();
+    const zebra = Buffer.from(line("a zebra 🦓"));
+    for (let i = 0; i < zebra.length; i += 5) {
+      appendFileSync(log, zebra.subarray(i, i + 5)); // a line half written, and cut inside a character
+      await same();
+    }
+    await same("a zebra 🦓");
+    appendFileSync(log, Array.from({ length: 400 }, (_, i) => line(`step ${i}`)).join("") + "\n");
+    await same("step 399");
+    writeFileSync(log, line("cut short"));
+    await same("cut short");
+    writeFileSync(log, line("another log") + line("longer than the one before"));
+    await same("longer than the one before");
+    rmSync(log);
+    await same();
+    writeFileSync(log, line("back") + "no newline at the end");
+    d.db.run("UPDATE runs SET status = 'ok' WHERE id = ?", [id]);
+    const r = (await (await fetch(`${url}/api/run/${id}`)).json()) as any;
+    expect([r.run.status, r.lines, r.omitted]).toEqual(["ok", ["back", "no newline at the end"], 0]);
+  }
 });
 
 test("an agent's page shows the files in its notes folder, index.md first, and nothing from outside it", async () => {
