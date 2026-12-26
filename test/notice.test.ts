@@ -49,6 +49,20 @@ test("the supervisor acts on a post, a run's end, a resume, a timer and a stop w
   expect(Date.now() - t0).toBeLessThan(50_000);
 });
 
+test("writes that keep coming put off neither the look at the runs' output nor a post's run", async () => {
+  const d = await fake(GATE, { extra: "max_agents = 12" });
+  says("zebroid", "@pike go", d);
+  up(d, { DAZZLE_TICK_MS: "1000" });
+  const [run] = await until(() => (runs(d, "pike")[0]?.pid ? runs(d, "pike") : null), "the run to start");
+  const writes = setInterval(() => d.db.run("INSERT INTO meta (key, value) VALUES ('x', 1) ON CONFLICT DO UPDATE SET value = value + 1"), 100);
+  says("pike", "@zebroid go", d);
+  await until(() => runs(d, "zebroid")[0]?.pid, "a run for the post");
+  process.kill(-run!.pid!, "SIGKILL"); // its shell with it, so nobody says that it is over
+  expect((await done(d, "pike"))[0]!.status).toBe("crashed");
+  clearInterval(writes);
+  open(d);
+});
+
 test("a stop that arrives while the supervisor is starting is not left for its tick", async () => {
   const d = await fake(GATE);
   const s = up(d, SLOW);

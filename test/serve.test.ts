@@ -111,6 +111,34 @@ test("a question that may wait is held until the board changes, whoever changes 
   await again.body!.cancel();
 });
 
+test("pages told of the same news share one state, and none is given a state from before a write", async () => {
+  const { d, url, send, state } = await open();
+  const first = await state();
+  const wait = () => fetch(`${url}/api/state?wait&rev=${encodeURIComponent(first.rev)}`);
+  const held = await Promise.all([wait(), wait(), wait()]);
+  says("pike", "news", d); // by another handle, as another process would
+  const told = (await Promise.all(held.map((r) => r.json()))) as any[];
+  expect(told.map((s) => s.threads.at(-1).body)).toEqual(["news", "news", "news"]);
+  expect(new Set(told.map((s) => s.id)).size).toBe(1);
+  expect(told[0].id).toBeGreaterThan(first.id);
+
+  // Writes that leave the revision as it was, by another process and through the page: the next answer has them.
+  const ask = board.post(d.db, { name: "pike", human: false }, { kind: "question", body: "Which one?" }).id;
+  const was = await state();
+  d.db.run("UPDATE agents SET role = 'lead' WHERE name = 'pike'");
+  const now = await state();
+  expect(now.rev).toBe(was.rev);
+  expect(now.agents.find((a: any) => a.name === "pike").kind).toBe("lead");
+  const moved = (await (await send("/api/kind", { id: ask, kind: "update" })).json()) as any;
+  expect(moved.state.inbox.find((m: any) => m.id === ask).update).toBe(true);
+
+  // A read that failed is not kept.
+  d.db.run("ALTER TABLE tags RENAME TO gone");
+  expect((await fetch(`${url}/api/state`)).status).toBe(500);
+  d.db.run("ALTER TABLE gone RENAME TO tags");
+  expect((await state()).threads.at(-1).id).toBe(ask);
+});
+
 test("lists get one line of each message, and the log only when asked, from the entry the page has", async () => {
   const { d, url, state } = await open();
   says("pike", "# A heading\n\nThe rest.", d);
