@@ -133,8 +133,12 @@ function notes(dir: string, name: string): { file: string; text: string }[] {
   });
 }
 
-/** One agent: what it is doing now and what woke it, the threads it holds, its persona, notes and runs. */
-function agent(db: Database, dir: string, name: string, have: string | null) {
+/**
+ * One agent: what it is doing now and what woke it, the threads it holds, its persona, notes and runs.
+ * All but the first seldom change, so `parts` names each by its content, and a part whose name the page
+ * sends back in `held` is left out: it has that one. Nothing is remembered here.
+ */
+function agent(db: Database, dir: string, name: string, have: string | null, held: string[]) {
   const a = getAgent(db, name) ?? fail(`no agent named ${name}`);
   const now = team(db, dir).find((r) => r.name === name) ?? null;
   const woke = now?.run
@@ -144,14 +148,16 @@ function agent(db: Database, dir: string, name: string, have: string | null) {
       }))
     : [];
   const persona = paths(dir).persona(name);
-  return {
-    name, status: a.status, now, woke,
-    live: now?.run ? follow(db, dir, now.run, 30, have) : null,
+  const all = {
+    woke,
     holds: board.messages(db, { name, human: false }, { state: "mine", limit: 100 }),
     persona: existsSync(persona) ? readFileSync(persona, "utf8") : "",
     notes: notes(dir, name),
     runs: db.query("SELECT id, status, started_at, ended_at, usd, summary FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 100").all(name),
   };
+  const parts = Object.fromEntries(Object.entries(all).map((part) => [part[0], hash(part).toString(36)]));
+  const news = Object.entries(all).filter(([k]) => !held.includes(parts[k]!));
+  return { name, status: a.status, now, live: now?.run ? follow(db, dir, now.run, 30, have) : null, parts, ...Object.fromEntries(news) };
 }
 
 // The page's own thread filters: every state but archived, or one state. Like the index, it lists
@@ -287,7 +293,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
           if (url.pathname === "/api/search") return json(search(db, url.searchParams));
           const have = url.searchParams.get("have"); // the output lines the page already holds
           const who = url.pathname.match(/^\/api\/agent\/([a-z][a-z0-9_-]*)$/);
-          if (who) return json(agent(db, dir, who[1]!, have));
+          if (who) return json(agent(db, dir, who[1]!, have, url.searchParams.get("parts")?.split(",") ?? []));
           const run = url.pathname.match(/^\/api\/run\/(\d+)$/);
           if (run) return json(follow(db, dir, Number(run[1]), 300, have));
           return new Response("not found", { status: 404 });
