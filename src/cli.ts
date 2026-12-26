@@ -405,6 +405,9 @@ const COMMANDS: Record<string, Cmd> = {
         setTimer(c.db, name, due ? due.toISOString() : null);
         board.log(c.db, `${name} ended run ${run.id}${due ? `, waking ${fmtTime(due.toISOString())}` : ""}: ${summary}`);
       }).immediate();
+      try {
+        writeFileSync(paths(c.dir).run(name, run.id, "slept"), ""); // for the harness, so that it can stop here: see the claude-code adapter
+      } catch {} // the run has slept all the same
       const next = due ? `at ${fmtTime(due.toISOString())}, or sooner on a mention` : "on a mention or your schedule";
       emit({ run: run.id, wakes_at: due?.toISOString() ?? null, fresh: !!a.f.fresh }, `Run ${run.id} is ended. You wake next ${next}${a.f.fresh ? ", in a new session" : ""}.\nStop now: don't run any more commands.`);
     },

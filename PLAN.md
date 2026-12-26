@@ -97,6 +97,7 @@ dazzle carries on. Delete it and the dazzle is gone.
       runs/<id>.prompt # what the agent was told at the start of the run
       runs/<id>.jsonl  # full raw transcript of every run, readable by all agents
       runs/<id>.exit   # the run's exit code, written when its process ends
+      runs/<id>.slept  # empty, written by `dazzle sleep`: the harness may stop here
     supervisor/        # pid, lock.db, supervisor.log, generated service file
     backups/           # daily VACUUM INTO snapshots, keep 7
 ```
@@ -306,7 +307,10 @@ stay alive.
    becomes `crashed`, its wakes go back to `pending`, and a note goes into `#log`.
    The retry waits 15 seconds, doubling with each crash in a row up to 15
    minutes, so a broken agent can't spin. The lead is woken by the first crash
-   in a row only.
+   in a row only. Two crashes are not the agent's fault. If a resume finds its
+   session gone, the next run starts fresh at once and the lead isn't woken. If
+   Claude Code says when the usage limit that refused it lifts, the next try
+   comes at that moment, or after 15 minutes if that is sooner.
 
 **Memory:** nothing important lives only in a session.
 
@@ -401,7 +405,7 @@ text = "Never add AI attribution: no Co-Authored-By trailers for Claude or any A
 
 ```ts
 interface Adapter {
-  command(o: { promptFile; sessionId?; model?; effort?; permissionMode?; command?; live? }): string;  // a shell command
+  command(o: { promptFile; sessionId?; model?; effort?; permissionMode?; command?; live?; slept? }): string;  // a shell command
   env?: Record<string, string>;   // extra environment for the run
   strip?: RegExp;                 // supervisor variables that must not leak into the run
   parse(line: string): { sessionId?; tokens?; usd?; sessionUsd?; text?; shown? } | null;  // one line of output
@@ -415,6 +419,13 @@ job and is the same for all of them: `sh -c '<command> > runs/<id>.jsonl 2>&1;
 echo $? > runs/<id>.exit'`, detached, in its own process group. Because the
 output and the exit code land in files, any later supervisor can tell how a run
 ended.
+
+**A run ends at `dazzle sleep`.** Left alone, Claude Code calls the model once
+more after it, only to say goodbye. The adapter passes a hook with `--settings`,
+on top of the human's own, that ends the turn once `runs/<id>.slept` exists. It
+starts only after commands with `dazzle sleep` in them. A turn ended by a hook
+skips `Stop` hooks, so if the human has one it does nothing. Then, or if it
+fails, the agent says goodbye and the run ends as it would anyway.
 
 **Messages pushed into a running agent (`push_messages`, Claude Code only; unset, it
 is on for Linux and off elsewhere, where nobody has tried it).** An adapter with
@@ -460,9 +471,14 @@ it. A crash requeues wakes as for any run.
 
 - SQLite in WAL mode with `busy_timeout = 30000`. Every write is a short transaction that
   takes the write lock as it begins.
-- A command's or the web app's write is on disk before it is reported (`synchronous = FULL`,
-  one sync a write, none for a read). The supervisor's own notes wait for the next such
-  write or for the system, so a power cut can drop the last of them, never a reported post.
+- A command's or the web app's write is on disk before it is reported, and a read syncs nothing.
+  On Linux the commit itself doesn't wait for the disk (`synchronous = NORMAL`): the WAL is synced
+  after it, once the write lock is free, so one slow sync holds up nobody else. Others can see a
+  write in that moment, so a power cut can take back what an agent has already read, never what its
+  writer was told is saved. A sync that fails is an error, and until the whole WAL has been moved into
+  the board (`board.db-wal-unsynced` marks it) no later write is reported as saved. On macOS the
+  commit waits (`FULL`). The supervisor's own notes wait for the next such write or for the system, so
+  a power cut can drop the last of them.
 - Schema versions are tracked in `PRAGMA user_version`, with forward-only migrations.
 - A single-supervisor lock makes a second `dazzle up` refuse to start. The lock
   is an exclusive SQLite transaction on `supervisor/lock.db`, held for the
