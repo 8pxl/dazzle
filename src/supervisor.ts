@@ -1,6 +1,7 @@
 // The supervisor: one small loop per dazzle. Each tick it reaps finished runs, fires schedules,
 // and starts a run for every idle agent with a reason to wake. Runs are detached processes whose
 // output and exit code land in files, so the supervisor can die and come back without losing any.
+// It ticks when there is news, and every 2 seconds in case it missed some: see notice.ts.
 import { Database } from "bun:sqlite";
 import { spawn } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
@@ -12,12 +13,14 @@ import { nextFire } from "./cron";
 import { getMeta, openDb, setMeta } from "./db";
 import { fail, paths, selfArgv, shq, writeAtomic } from "./dir";
 import { agentConf, appliedFormula, type Formula } from "./formula";
+import { changed, nudge } from "./notice";
 import { buildPrompt, type Wake } from "./prompt";
 import { acceptGoal, goalState } from "./setup";
 import { now } from "./time";
 import type { Run } from "./transcript";
 import { consume, enqueue, type Pushed, pushable, spentToday } from "./wakes";
 
+/** The longest time between two ticks. */
 const TICK_MS = Number(process.env.DAZZLE_TICK_MS) || 2000;
 /** How long a run may keep going after `dazzle sleep` before it is stopped, and how late a live run's shell may be. */
 const GRACE_MS = Number(process.env.DAZZLE_GRACE_MS) || 30_000;
@@ -149,6 +152,12 @@ export class Supervisor {
     for (const { agent } of due) this.start(getAgent(this.db, agent)!);
   }
 
+  /** How long the next tick can wait if nothing happens: less than usual if a timer, a retry or a schedule comes due after `from`. */
+  rest(from: string): number {
+    const { at } = this.db.query("SELECT min(due_at) AS at FROM wakes WHERE status = 'pending' AND due_at > ?").get(from) as { at: string | null };
+    return Math.min(TICK_MS, 60_000 - (Date.now() % 60_000), at ? Date.parse(at) - Date.now() : Infinity);
+  }
+
   /** The optional daily spend cap. At 80% the lead is told; at 100% nothing wakes and the human is told. */
   private overBudget(): boolean {
     const cap = this.f.usd_per_day;
@@ -219,6 +228,7 @@ export class Supervisor {
     for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running'").all() as Run[]) {
       this.ingest(r);
       const exitFile = this.p.run(r.agent, r.id, "exit");
+      if (r.pid && existsSync(exitFile) && !statSync(exitFile).size && alive(r.pid)) continue; // about to be written
       if (r.pid && !existsSync(exitFile) && alive(r.pid)) {
         this.rescue(r);
         if (!r.slept_at || Date.now() - Date.parse(r.slept_at) < GRACE_MS) continue;
@@ -323,7 +333,7 @@ export class Supervisor {
       // outlives this supervisor, and whichever supervisor is around later can tell how it ended.
       const out = shq(file("jsonl")), exit = shq(file("exit"));
       const sh = live ? liveShell(cmd, shq(file("stdin")), shq(live), out, exit, adapter.push!.done) : `${cmd} > ${out} 2>&1; echo $? > ${exit}`;
-      const child = spawn("/bin/sh", ["-c", sh], { cwd, env, detached: true, stdio: "ignore" });
+      const child = spawn("/bin/sh", ["-c", `${sh}\necho > ${shq(this.p.nudge)}`], { cwd, env, detached: true, stdio: "ignore" });
       child.on("error", (e) => this.say(`run ${id} (${a.name}) failed to start: ${e.message}`));
       child.unref();
       this.db.run("UPDATE runs SET pid = ? WHERE id = ?", [child.pid ?? null, id]);
@@ -391,18 +401,24 @@ export async function up(dir: string): Promise<void> {
     fail(`a supervisor is already running for this dazzle${existsSync(p.pid) ? ` (pid ${readFileSync(p.pid, "utf8")})` : ""}`);
   }
   let stop = false;
-  for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => (stop = true));
+  for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => {
+    stop = true;
+    nudge(dir); // so that it stops now
+  });
   writeAtomic(p.pid, String(process.pid)); // after the handlers, so whoever reads it can stop us cleanly
   const s = new Supervisor(dir);
   s.boot();
   s.say(`supervisor up (pid ${process.pid})`);
   while (!stop) {
+    let rest = TICK_MS;
     try {
+      const from = now();
       s.tick();
+      rest = s.rest(from);
     } catch (e) {
       s.say(`tick failed: ${(e as Error).message}`);
     }
-    await new Promise((r) => setTimeout(r, TICK_MS));
+    await changed(dir, s.db, rest);
   }
   s.say("supervisor down");
   rmSync(p.pid, { force: true });

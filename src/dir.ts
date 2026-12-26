@@ -28,6 +28,7 @@ export const paths = (dir: string) => ({
   paused: join(dir, "PAUSED"),
   state: join(dir, "state"),
   db: join(dir, "state", "board.db"),
+  nudge: join(dir, "state", "nudge"),
   secret: join(dir, "state", "secret"),
   bin: join(dir, "state", "bin"),
   backups: join(dir, "state", "backups"),
