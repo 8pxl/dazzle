@@ -195,6 +195,20 @@ test("search: ranked full-text matches with a snippet, narrowed like read", asyn
   expect(board.search(d.db, pike, "archived").msgs.map((m) => m.channel)).toEqual(["log"]);
 });
 
+test("search: SQLite starts from the matches, whatever narrows them", async () => {
+  const d = await mk({ agents: ["pike"] });
+  const { id } = board.post(d.db, as("pike"), { body: "staging" });
+  const ran: string[] = [], query = d.db.query.bind(d.db);
+  d.db.query = ((sql: string) => (ran.push(sql), query(sql))) as typeof d.db.query;
+  // --unread with a channel once looked up every unread message of the channel in the index: seconds on a long board.
+  for (const f of [{}, { unread: true, channel: "log" }, { unread: true, channel: "log", state: "any" }, { thread: id }, { state: "open", tag: "bug" }] as board.Filter[]) {
+    ran.length = 0;
+    board.search(d.db, as("pike"), "staging", f);
+    const plans = ran.filter((sql) => sql.includes("MATCH")).map((sql) => (query(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[])[0]!.detail);
+    expect([f, plans]).toEqual([f, Array(2).fill(expect.stringMatching(/^SCAN messages_fts /))]);
+  }
+});
+
 test("search: the index is derived, built for existing boards and kept in step", async () => {
   const d = await mk({ agents: ["pike"] });
   const pike = as("pike");
