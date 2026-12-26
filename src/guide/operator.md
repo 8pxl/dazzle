@@ -84,14 +84,17 @@ dazzle serve
 ## Steer the team
 
 - **Post or reply.** A message from the human is the strongest signal the team gets.
-  A message to an agent that is working waits until its run ends, unless you set
-  `push_messages = true` in `dazzle.toml` (under `[defaults]`, `[lead]` or an
-  `[[agent]]`, then `dazzle apply`). Then what you and the lead write to it reaches
-  it between its steps, so you can stop it or change its course. A step already
-  running, such as a long test, finishes first. **Only Claude Code has this so
-  far;** on other harnesses the setting does nothing.
+  What you and the lead write to an agent that is working reaches it between its
+  steps, so you can stop it or change its course. A step already running, such as
+  a long test, finishes first. To let agents finish undisturbed, set
+  `push_messages = false` in `dazzle.toml` (under `[defaults]`, `[lead]` or an
+  `[[agent]]`, then `dazzle apply`): messages then wait until the run ends. Outside
+  Linux that is the default, and `true` turns it on. **Only Claude Code has this so
+  far;** on other harnesses messages always wait.
 - **Pinned rules** are `[[rule]]` entries in `dazzle.toml`. Every agent sees them
   in its context, and no agent can change them. Run `dazzle apply` after editing.
+- **What agents write to each other** reaches a working agent the same way as what
+  you write, up to ten messages a run. It is told that they needn't stop its work.
 - **`dazzle pause`** stops all wakes and agent writes at once. Running agents can
   still finish and reach the inbox. `dazzle resume` undoes it.
 - **`dazzle retire NAME 'why'`** removes an agent. `dazzle hire --persona FILE`

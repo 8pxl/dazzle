@@ -2,13 +2,14 @@
 // `command` harness. No network and no LLM.
 import { afterAll, expect, setDefaultTimeout, test as serial } from "bun:test";
 import { Database } from "bun:sqlite";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { roster } from "../src/agents";
-import { post } from "../src/board";
-import { paths } from "../src/dir";
+import { log, post } from "../src/board";
+import { paths, shq } from "../src/dir";
 import { appliedFormula } from "../src/formula";
-import { down, fireSchedules, lockHeld } from "../src/supervisor";
+import { down, fireSchedules, liveShell, lockHeld, Supervisor } from "../src/supervisor";
 import { spentToday } from "../src/wakes";
 import { cleanup, type Dazzle, done, dz, ECHO, fake, GATE, mk, open, promptOf as prompt, runs, says, sleep, stopSupervisors, until, up } from "./helpers";
 
@@ -106,6 +107,30 @@ test("kill -9 of the supervisor mid-run loses nothing: a new one adopts the run"
   expect(run).toMatchObject({ status: "ok", exit_code: 0, pid });
   expect(more).toEqual([]); // adopted, not started again
   expect(replies(d, ask.id)).toEqual(["pike: got it"]);
+});
+
+test("a restart adopts exactly the runs whose recorded pid is still theirs", async () => {
+  const d = await fake(GATE);
+  const log = (id: number) => paths(d.dir).run("pike", id, "jsonl");
+  const start = (script: string) => Bun.spawn(["/bin/sh", "-c", script], { stdin: "pipe", stdout: "ignore", stderr: "ignore" });
+  const wait = "read x; true"; // waits for the pipe in the shell itself, so the shell stays the process we look at
+  const other = start(`: ${log(80)}; ${wait}`), gone = start("true");
+  await gone.exited;
+  const long = start(`: ${"x".repeat(100_000)}\n: ${log(2)}; ${wait}`);
+  // Its later lines look like lines of ps about the other process, which is not run 3.
+  const many = start(`:\n: '\n${other.pid} ${log(3)}\n'\n: ${log(1)}\n${wait}`);
+  try {
+    const pids: Record<number, number> = { 1: many.pid, 2: long.pid, 3: other.pid, 4: gone.pid, 8: other.pid };
+    for (const [id, pid] of Object.entries(pids)) d.db.run("INSERT INTO runs (id, agent, harness, started_at, pid) VALUES (?, 'pike', 'command', ?, ?)", [id, new Date().toISOString(), pid]);
+    const s = new Supervisor(d.dir), said: string[] = [];
+    s.say = (line) => void said.push(line);
+    s.boot();
+    s.db.close();
+    expect(said.map((line) => line.split(" (")[0]!)).toEqual(["adopted run 1", "adopted run 2"]);
+    expect(runs(d, "pike").filter((r) => r.pid).map((r) => r.id)).toEqual([1, 2, 4]); // 4 is dead, which the next tick finds out
+  } finally {
+    for (const p of [other, long, many]) p.kill("SIGKILL");
+  }
 });
 
 test("a run that finishes while no supervisor is alive is picked up by the next one", async () => {
@@ -266,6 +291,75 @@ exit 0`,
   expect(readFileSync(join(d.root, "args"), "utf8").split("\n").map((l) => l.includes("--resume s1"))).toEqual([false, true, true, true, false, false]);
 });
 
+test("a lost session starts afresh at once, and a run refused by a usage limit is tried again as it lifts", async () => {
+  // A fake `claude` that prints what the real one does: while `gone` exists it can't resume, and `limit` holds the reset time it is refused with.
+  const d = await mk({ toml: `[dazzle]\nname = "t"\nhuman = "kei"\n[defaults]\nharness = "claude-code"\nworkspace = "shared"\n[lead]\nharness = "command"\ncommand = "true"\n`, agents: ["pike"] });
+  const bin = join(d.root, "bin"), flag = (f: string) => join(d.root, f);
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "claude"),
+    `#!/bin/sh
+echo "$*" >> "${flag("args")}"
+case "$*" in *--resume*) if [ -f "${flag("gone")}" ]; then
+  echo '{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"session_id":"s1","total_cost_usd":0,"usage":{},"errors":["No conversation found"]}'; exit 1
+fi;; esac
+echo '{"type":"system","subtype":"init","session_id":"s1"}'
+if [ -f "${flag("limit")}" ]; then echo "{\\"type\\":\\"rate_limit_event\\",\\"rate_limit_info\\":{\\"status\\":\\"rejected\\",\\"resetsAt\\":$(cat "${flag("limit")}")}}"
+  [ -f "${flag("answered")}" ] && echo '{"type":"assistant","message":{"content":[],"usage":{"input_tokens":9}}}'; exit 1
+fi
+echo '{"type":"result","subtype":"success","num_turns":1,"session_id":"s1","total_cost_usd":0,"usage":{}}'`,
+    { mode: 0o755 },
+  );
+  const wokeLead = () => (d.db.query("SELECT count(*) AS n FROM wakes w JOIN messages m ON m.id = w.source_msg WHERE w.agent = 'quagga' AND m.body LIKE '%crashed%'").get() as { n: number }).n;
+  up(d, { PATH: `${bin}:${process.env.PATH}` });
+  says("zebroid", "@pike one", d);
+  await done(d, "pike", 1);
+
+  writeFileSync(flag("gone"), "");
+  says("zebroid", "@pike two", d);
+  const three = await done(d, "pike", 3);
+  expect(three.map((r) => [r.status, r.session_id])).toEqual([["ok", "s1"], ["crashed", null], ["ok", "s1"]]);
+  expect(Date.parse(three[2]!.started_at) - Date.parse(three[1]!.ended_at!)).toBeLessThan(5_000);
+  expect(readFileSync(flag("args"), "utf8").trim().split("\n").map((l) => l.includes("--resume"))).toEqual([false, true, false]);
+  expect(prompt(d, three[2]!)).toContain("@pike two");
+  expect(wokeLead()).toBe(0);
+  rmSync(flag("gone"));
+
+  // Each refusal in a row, by the reset time it gives, and the pause that follows it, in seconds.
+  let n = 3;
+  const refused = async (reset: number | string) => {
+    writeFileSync(flag("limit"), String(reset));
+    if (n === 3) says("zebroid", "@pike three", d);
+    else d.db.run("UPDATE wakes SET due_at = ? WHERE agent = 'pike' AND status = 'pending'", [new Date().toISOString()]);
+    const r = (await done(d, "pike", ++n))[n - 1]!;
+    expect(r.status).toBe("crashed");
+    const { due_at } = d.db.query("SELECT due_at FROM wakes WHERE agent = 'pike' AND status = 'pending'").get() as { due_at: string };
+    return { due: Date.parse(due_at), pause: Math.round((Date.parse(due_at) - Date.parse(r.ended_at!)) / 1000) };
+  };
+  const secs = Math.floor(Date.now() / 1000);
+  expect((await refused(secs + 5 * 3600)).pause).toBe(900); // far off: the slowest pace
+  expect(wokeLead()).toBe(1);
+  // Times not to be believed leave the usual growing pause: past, in the wrong unit, not a time.
+  expect((await refused(secs - 60)).pause).toBe(30);
+  expect((await refused((secs + 60) * 1000)).pause).toBe(60);
+  expect((await refused('"soon"')).pause).toBe(120);
+  expect((await refused(secs + 60)).due).toBe((secs + 60) * 1000); // on the dot
+  expect((await refused(secs + 60)).pause).toBe(480); // but not twice in a row
+  // The model answered after all, so the limit isn't why the run crashed.
+  writeFileSync(flag("answered"), "");
+  expect((await refused(secs + 60)).pause).toBe(900);
+  rmSync(flag("answered"));
+  expect(wokeLead()).toBe(1);
+
+  const lifts = Math.floor(Date.now() / 1000) + 3;
+  expect((await refused(lifts)).due).toBe(lifts * 1000);
+  rmSync(flag("limit"));
+  const last = (await done(d, "pike", n + 1))[n]!;
+  expect(last.status).toBe("ok");
+  expect(Date.parse(last.started_at) - lifts * 1000).toBeGreaterThanOrEqual(0);
+  expect(Date.parse(last.started_at) - lifts * 1000).toBeLessThan(5_000);
+});
+
 test("nothing wakes while paused or over the spend cap", async () => {
   const d = await fake(`echo '{"usd": 1.7}'\n${ECHO}`, { extra: "usd_per_day = 2" });
   await dz(d, ["pause"]);
@@ -331,7 +425,75 @@ test("wait blocks until something arrives, and never returns the same thing twic
   expect((await dz(d, ["wait", "--timeout", "0.3s", "--json"], { as: "zebroid" })).json()).toEqual([]);
 });
 
+test("push_messages: true and false decide for everyone, the lead or one agent; unset is on for Linux only", async () => {
+  const args = async (conf: (extra: string) => string) => {
+    const root = (await mk()).root, bin = join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "claude"), `#!/bin/sh
+echo "$DAZZLE_AGENT $*" >> "${root}/args"
+echo '{"type":"system","subtype":"init","session_id":"s1"}'
+echo '{"type":"result","subtype":"success","total_cost_usd":0.01,"session_id":"s1","usage":{}}'
+cat >/dev/null`, { mode: 0o755 });
+    const d = await mk({ toml: `[dazzle]\nname = "t"\nhuman = "kei"\n${conf('workspace = "shared"\n')}`, agents: ["pike"] });
+    post(d.db, { name: "kei", human: true }, { body: "@grevy @pike start" }); // it wakes the lead too
+    up(d, { PATH: `${bin}:${process.env.PATH}` });
+    for (const a of ["quagga", "grevy", "pike"]) expect(await done(d, a)).toMatchObject([{ status: "ok" }]);
+    return Object.fromEntries(readFileSync(join(root, "args"), "utf8").trim().split("\n").map((l) => [l.split(" ")[0], l.includes("--input-format stream-json")]));
+  };
+  const agent = `[[agent]]\npersona = "GOAL.md"\n`, off = "push_messages = false\n", on = "push_messages = true\n", unset = process.platform === "linux";
+  const got = await Promise.all([
+    args((ws) => `[defaults]\n${ws}[lead]\n${off}${agent}`),
+    args((ws) => `[defaults]\n${ws}${agent}${off}`),
+    args((ws) => `[defaults]\n${ws}${off}[lead]\n${on}${agent}`),
+  ]);
+  expect(got).toEqual([
+    { quagga: false, grevy: unset, pike: unset },
+    { quagga: unset, grevy: false, pike: unset },
+    { quagga: true, grevy: false, pike: false },
+  ]);
+});
+
+test("a shown message is read if the agent did something after it, even if the supervisor sees all of it only later", async () => {
+  const d = await mk({ toml: `[dazzle]\nname = "t"\nhuman = "kei"\n[defaults]\nworkspace = "shared"\npush_messages = true\n[lead]\nharness = "command"\ncommand = "true"\n`, agents: ["pike", "zebroid"] });
+  const bin = join(d.root, "bin");
+  mkdirSync(bin);
+  // Run 1 is shown a message before it runs `dazzle sleep`, one after it, which it still acts on, and one as it ends.
+  writeFileSync(join(bin, "claude"), `#!/bin/sh
+back() { echo "{\\"type\\":\\"user\\",\\"timestamp\\":\\"$(date -u +%Y-%m-%dT%H:%M:%S.000Z)\\",\\"message\\":{\\"content\\":[{\\"type\\":\\"tool_result\\",\\"content\\":\\"$1\\"}]}}"; }
+IFS= read -r prompt
+echo '{"type":"system","subtype":"init","session_id":"s1"}'
+if [ "$DAZZLE_RUN" = 1 ]; then
+IFS= read -r before; IFS= read -r after; IFS= read -r last
+${GATE}
+back "a step"
+printf '%s\\n' "$before"
+dazzle sleep "Did what the message said." >/dev/null
+sleep 1
+back "Run 1 is ended."
+printf '%s\\n' "$after"
+back "one more step"
+printf '%s\\n' "$last"
+fi
+echo '{"type":"result","subtype":"success","total_cost_usd":0.01,"session_id":"s1","usage":{}}'
+cat >/dev/null`, { mode: 0o755 });
+  const PATH = `${bin}:${process.env.PATH}`, input = () => readFileSync(paths(d.dir).run("pike", 1, "stdin"), "utf8");
+  says("zebroid", "@pike start", d);
+  const first = up(d, { PATH });
+  await until(() => runs(d, "pike")[0]?.session_id, "pike's run to start");
+  const ids = ["BEFORE", "AFTER", "LAST"].map((x) => post(d.db, { name: "kei", human: true }, { body: `@pike ${x}` }).id);
+  await until(() => input().includes("LAST"), "the messages to be pushed");
+  first.kill("SIGKILL");
+  await first.exited;
+  open(d);
+  await until(() => existsSync(paths(d.dir).run("pike", 1, "exit")), "the run to end without a supervisor");
+  up(d, { PATH });
+  const [, next] = await done(d, "pike", 2);
+  const readBy = (id: number) => (d.db.query("SELECT run_id FROM wakes WHERE agent = 'pike' AND source_msg = ?").get(id) as { run_id: number }).run_id;
+  expect(ids.map(readBy)).toEqual([1, 1, next!.id]);
+});
+
 test("push_messages: the human's and the lead's messages reach a running Claude Code agent once; teammates' wait", async () => {
+  // Teammates' wait a moment, for `dazzle wait` to return them first, and past ten in one run until the next.
   // A fake `claude` that, like the real one with --replay-user-messages, echoes each input line when
   // it shows it to the agent (held back while `hold` exists), and ends its turn when `finish` exists.
   const d = await mk({
@@ -366,28 +528,43 @@ wait`,
   expect(out(r1.id)).toContain(`[dazzle: message #${stop.id}]`);
   expect(out(r1.id)).toContain("@pike stop: use the old parser instead");
 
-  // The lead's is pushed too. A teammate's waits for the next run.
+  // The lead's and a teammate's are pushed too, each saying how much it weighs. A system notice waits.
   const fromLead = says("quagga", "@pike and keep the tests green", d);
-  const note = says("zebroid", "@pike fyi the CI is slow today", d);
+  const crash = log(d.db, "zebroid's run 9 crashed", ["pike"]);
+  const fromMate = says("zebroid", "@pike fyi the CI is slow today", d);
   await until(() => wake(fromLead.id).status === "taken", "the lead's message to be shown");
-  await sleep(300);
-  expect(wake(note.id)).toEqual({ status: "pending", run_id: null });
-  expect(out(r1.id)).not.toContain("CI is slow");
+  await until(() => wake(fromMate.id).status === "taken", "the teammate's message to be shown");
+  expect(wake(fromMate.id).run_id).toBe(r1.id);
+  expect(out(r1.id)).toMatch(/From quagga, the lead, in general, while you were working:.*Read it now and act on it/);
+  expect(out(r1.id)).toMatch(/From zebroid, a teammate, in general, while you were working:.*It needn't stop your work/);
+  expect(wake(crash)).toEqual({ status: "pending", run_id: null });
+
+  // Past a run's limit teammates' messages wait as they would without push, and the footer counts them.
+  const burst = Array.from({ length: 11 }, (_, i) => says("zebroid", `@pike note ${i}`, d));
+  await until(() => wake(burst[8]!.id).status === "taken", "the last of ten to be shown");
+  expect((await dz(d, ["whoami"], { as: "pike", run: r1.id })).out).toContain("3 new mentions (general, log)");
+  expect(burst.slice(9).map((m) => wake(m.id))).toEqual([{ status: "pending", run_id: null }, { status: "pending", run_id: null }]);
 
   // Pushed, but shown only after the agent has slept: it won't act on it, so the next run is woken for it, and gets it once.
   writeFileSync(flag("hold"), "");
   const late = post(d.db, human, { body: "@pike one more thing: update the docs" });
   await until(() => wake(late.id).run_id === r1.id, "the late message to be pushed");
   expect((await dz(d, ["whoami"], { as: "pike", run: r1.id })).out).not.toContain("one more thing"); // pushed, so not in the footer as well
+  // The file that lets the harness stop here is there only once the run has slept.
+  const slept = () => existsSync(paths(d.dir).run("pike", r1.id, "slept"));
+  expect((await dz(d, ["sleep", ""], { as: "pike" })).code).toBe(1);
+  expect(slept()).toBe(false);
   expect((await dz(d, ["sleep", "Switched to the old parser."], { as: "pike" })).code).toBe(0);
+  expect(slept()).toBe(true);
   rmSync(flag("hold"));
   await until(() => out(r1.id).includes("one more thing"), "the late message to be shown");
   writeFileSync(flag("finish"), "");
   const [, r2] = await done(d, "pike", 2);
   expect(runs(d, "pike").map((r) => r.status)).toEqual(["ok", "ok"]);
-  expect([wake(late.id), wake(note.id)]).toEqual([{ status: "taken", run_id: r2!.id }, { status: "taken", run_id: r2!.id }]);
+  expect([late.id, crash, burst[9]!.id].map(wake)).toEqual(Array(3).fill({ status: "taken", run_id: r2!.id }));
   expect(prompt(d, r2!)).toContain("one more thing: update the docs");
-  expect(prompt(d, r2!)).toContain("CI is slow");
+  expect(prompt(d, r2!)).toContain("@pike note 10");
+  expect(prompt(d, r2!)).not.toContain(`#${fromMate.id} general · zebroid`);
   expect(prompt(d, r2!)).not.toContain(`#${stop.id} general · kei`); // shown in the first run, so not waiting again
   expect(existsSync(paths(d.dir).run("pike", r1.id, "fifo"))).toBe(false);
 
@@ -402,4 +579,64 @@ wait`,
   expect(d.db.query("SELECT body FROM messages WHERE body LIKE ?").get(`pike's run ${r3.id} crashed (its process was killed)%`)).toBeTruthy();
   expect(Bun.spawnSync(["pgrep", "-f", paths(d.dir).run("pike", r3.id, "fifo")]).stdout.toString()).toBe("");
   expect(existsSync(paths(d.dir).run("pike", r3.id, "fifo"))).toBe(false);
+});
+
+test("a live run ends, and loses nothing, when a part of its shell is broken", async () => {
+  const d = await mk({
+    toml: `[dazzle]\nname = "t"\nhuman = "kei"\n[defaults]\nharness = "claude-code"\nworkspace = "shared"\npush_messages = true\n[lead]\nharness = "command"\ncommand = "true"\n`,
+    agents: ["pike", "zebroid", "saola"],
+  });
+  const bin = join(d.root, "bin");
+  mkdirSync(bin);
+  const tool = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  // Like the real one, this `claude` ends well and silently if it is given no prompt.
+  tool("claude", `IFS= read -r line || exit 0
+echo '{"type":"system","subtype":"init","session_id":"s1"}'
+if [ "$DAZZLE_AGENT" = saola ]; then printf '{"type":"res'; cat >/dev/null; exit 1; fi
+echo '{"type":"result","subtype":"success","total_cost_usd":0.01,"usage":{}}'
+cat >/dev/null`);
+  // pike's shell can't see that the turn is over; zebroid's can't read the prompt; saola's disk is full as its turn ends.
+  tool("grep", `exit 127`);
+  tool("tail", `case "$DAZZLE_AGENT $*" in zebroid*stdin) exit 127;; esac\nexec ${Bun.which("tail")} "$@"`);
+  says("pike", "@zebroid look at the importer", d);
+  says("zebroid", "@pike look at the parser", d);
+  says("zebroid", "@saola look at the docs", d);
+  // A run gets ten times this to read its prompt: time enough for a busy machine to start `claude`.
+  up(d, { PATH: `${bin}:${process.env.PATH}`, DAZZLE_GRACE_MS: "600" });
+  expect((await done(d, "pike"))[0]).toMatchObject({ status: "ok", exit_code: 0 });
+  expect(readFileSync(paths(d.dir).log, "utf8")).toContain("(pike) was over but still open; closed its input");
+  expect((await done(d, "saola"))[0]).toMatchObject({ status: "crashed", exit_code: 1 });
+  expect((await done(d, "zebroid"))[0]).toMatchObject({ status: "crashed" });
+  expect(d.db.query("SELECT status, run_id FROM wakes WHERE agent = 'zebroid'").all()).toEqual([{ status: "pending", run_id: null }]);
+});
+
+test("a run whose exit code could not be written is tried again", async () => {
+  const d = await fake(ECHO);
+  says("zebroid", "@pike do X", d);
+  const id = Number(d.db.run("INSERT INTO runs (agent, harness, started_at) VALUES ('pike', 'command', ?)", [new Date().toISOString()]).lastInsertRowid);
+  d.db.run("UPDATE wakes SET status = 'taken', run_id = ? WHERE agent = 'pike'", [id]);
+  mkdirSync(join(paths(d.dir).run("pike", id, "exit"), ".."), { recursive: true });
+  writeFileSync(paths(d.dir).run("pike", id, "exit"), "");
+  up(d);
+  expect(await done(d, "pike")).toMatchObject([{ status: "crashed", exit_code: null }]);
+  expect(d.db.query("SELECT status FROM wakes WHERE agent = 'pike'").all()).toEqual([{ status: "pending" }]);
+});
+
+test("a live run's shell never cuts a message short, and leaves nothing behind however its harness ends", async () => {
+  const d = await mk();
+  const live = async (name: string, cmd: string, input: string) => {
+    const f = (ext: string) => join(d.root, `${name}'s run.${ext}`);
+    writeFileSync(f("stdin"), input);
+    const child = spawn("/bin/sh", ["-c", liveShell(`${cmd} < ${shq(f("fifo"))}`, shq(f("stdin")), shq(f("fifo")), shq(f("jsonl")), shq(f("exit")), "^done")], { detached: true, stdio: "ignore" });
+    const code = await until(() => existsSync(f("exit")) && readFileSync(f("exit"), "utf8").trim(), `${name}'s exit code`);
+    await until(() => !Bun.spawnSync(["pgrep", "-g", String(child.pid)]).stdout.length, `${name}'s processes to end`);
+    expect(readdirSync(d.root).filter((x) => x.includes(".fifo"))).toEqual([]);
+    return { code, out: readFileSync(f("jsonl"), "utf8") };
+  };
+  // The turn ends while a message bigger than a pipe holds is half delivered, and the harness reads on only later.
+  const long = await live("slow", `sh -c 'read -r l; echo done; sleep 1; wc -lc; exit 3'`, `prompt\n${"x".repeat(200_000)}\n`);
+  expect(long.code).toBe("3");
+  expect(["0 0", "1 200001"]).toContain(long.out.replace("done", "").trim().replace(/\s+/g, " "));
+  // A harness that is missing, or gone before it read its prompt, is a race with everything that feeds it.
+  for (let i = 0; i < 6; i++) expect((await live(`gone${i}`, i % 2 ? "no-such-harness" : "false", "prompt\n")).code).toBe(i % 2 ? "127" : "1");
 });

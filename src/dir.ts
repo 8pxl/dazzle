@@ -40,6 +40,7 @@ export const paths = (dir: string) => ({
   notes: (name: string) => join(dir, "state", "agents", name, "notes"),
   persona: (name: string) => join(dir, "state", "agents", name, "persona.md"),
   workspace: (name: string) => join(dir, "state", "agents", name, "workspace"),
+  checkout: (name: string) => join(dir, "state", "agents", name, "checkout"),
   run: (name: string, id: number, ext: string) => join(dir, "state", "agents", name, "runs", `${id}.${ext}`),
 });
 

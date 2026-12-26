@@ -14,7 +14,7 @@ silent, and what is untested. `PLAN.md` says what dazzle is.
 | `serve` web app, registry and `dazzle ls`, full-text search, tags, `push_messages`, `cleanup` | Done |
 | `codex` adapter | Written, never run against a real Codex |
 
-`bun run test` runs with no network and no LLM, and `bunx tsc --noEmit` is clean.
+`bun run test` runs with no network and no LLM, and `bun check` is clean.
 `bun run build` produces `dist/dazzle`.
 
 ## Decisions
@@ -31,8 +31,10 @@ silent, and what is untested. `PLAN.md` says what dazzle is.
 - **The supervisor and `dazzle wait` notice a change at once,** through a file watcher on `state/`, and keep their old polling as the safety net. The watcher only says when to look: SQLite writes a commit to disk before others can see it, so `PRAGMA data_version` is asked again at growing gaps after an event, and it doesn't change for the supervisor's own writes, so they can't keep it busy. Watching for each wait anew costs about 0.1 ms and means a watcher that died or lost its folder is replaced by the next wait. Two messages for an idle agent more than about 50 ms apart now start a run for the first alone; before, the 2 second tick sometimes gathered them. On one real evening that was 1 of 113 runs started for an idle agent by a message (545 ms apart), so there is no rule that holds a wake back: one that catches several posts in a single shell line needs about 400 ms, on every message.
 - **Agent tokens are derived, not stored:** a hash of a per-dazzle secret file and the agent's name. Nothing secret is in the board that `dazzle sql` can read.
 - **Runs write their exit code to a file.** That is how a supervisor that didn't start a run can still tell how it ended.
+- **A session that is gone is not counted as a crash:** the next run starts fresh at once, and since it has nothing to resume, this can't repeat. A harness that was killed or can't be run (exit code 126 and up) is a crash as before.
+- **While a usage limit holds, an agent tries every 15 minutes and at the moment it lifts,** the time Claude Code gives (`rate_limit_event`, in seconds). It doesn't just wait for that moment, because a limit can be lifted early; it doesn't try more often, because each refused try leaves its prompt in the session. A time that is past, more than 32 days off or not a number is ignored, and a pause is never cut short twice in a row. The event with a limit reached was seen only from Claude Code 2.1.358 against a fake API that sent the limit's headers, never from a real limit.
 - **Crashed runs retry after a pause** (15 seconds, doubling to 15 minutes), so a broken agent can't loop. The lead is woken by the first crash in a row only.
-- **`dazzle sleep` asks the agent to stop,** and a process still going 30 seconds later is stopped.
+- **`dazzle sleep` asks the agent to stop,** and a process still going 30 seconds later is stopped. Claude Code is stopped there by a hook, which saves the model call it would spend on a goodbye, unless the human has a `Stop` hook, which that would skip.
 - **The footer** always prints for agents (`· no new mentions` when there are none). With `--json` or `--id` it goes to standard error, and only when something is waiting.
 - **`log` is left out of `dazzle read`** unless asked for with `-c log`, `--thread` or `--search`. Otherwise every state change would show up as unread.
 - **A new hire is idle until mentioned,** and starts with the existing board marked as read. It can still search all of it.
@@ -65,7 +67,7 @@ silent, and what is untested. `PLAN.md` says what dazzle is.
 - **The compiled binary was built and run on Linux arm64 only.**
 - **Spend is only known when a run ends,** because Claude Code reports cost in its final line. A run that is killed reports nothing. A long run therefore counts toward the cap late, and Codex reports no cost at all.
 - **`dazzle transcript --tail N` counts entries of the output,** and one entry, such as a command's result, can span several lines on screen. The prompt is always shown in full.
-- **The compiled binary is 104 MB,** nearly all of it the Bun runtime.
+- **The compiled binary is 107 MB,** nearly all of it the Bun runtime.
 - **The web app shows at most the 500 most recently active threads** and the last 200 log entries. There is no paging.
 - **Safari, Firefox and real phones are unchecked** for the web app. It was checked only in headless Chromium, at phone, tablet and desktop widths in both themes. It keeps the reader's place by setting the scroll position itself, so it should behave the same elsewhere, but that is reasoning, not a test.
 - **Search without FTS5 has never run.** Bun on Linux uses the SQLite it bundles, which has FTS5 (`Database.setCustomSQLite` does nothing there), so the "no FTS5" path (the clear error, the dropped trigger, the doctor warning) is checked by reading the code and by a test that removes the trigger by hand, not on a SQLite that lacks FTS5. Whether macOS's system SQLite has FTS5 is unchecked here. `dazzle doctor` on a Mac answers it in one line. A board whose index exists, opened where FTS5 is missing, has not been tried with `VACUUM INTO` (the daily backup).
@@ -83,6 +85,6 @@ in `updates`. The first change made this way is in
 
 ## Next
 
-- Run it on macOS: build, `dazzle install`, and a real team.
+- Run it on macOS: build, `dazzle install`, and a real team, with `push_messages = true`. If that works, make it the default there too.
 - Run the `codex` adapter against a real Codex and fix what that shows.
 - Smaller things worth doing: paging in the web app for very large boards, and a way to see a run's cost before it ends.

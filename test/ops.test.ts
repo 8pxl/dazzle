@@ -1,7 +1,7 @@
 // Setup and upkeep: templates, shared formulas, the registry, service files, doctor, export, skills, backups.
 import { Database } from "bun:sqlite";
 import { afterAll, expect, setDefaultTimeout, test as serial } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as board from "../src/board";
@@ -9,7 +9,7 @@ import { paths } from "../src/dir";
 import { token } from "../src/agents";
 import { appliedFormula } from "../src/formula";
 import { service } from "../src/service";
-import { CLI, cleanup, type Dazzle, dz, fake, mk, stopSupervisors, until, up } from "./helpers";
+import { CLI, cleanup, type Dazzle, done, dz, fake, mk, stopSupervisors, until, up } from "./helpers";
 
 // These tests start real processes, which is slow on a busy machine. Bun's five seconds failed them for being slow, not wrong.
 setDefaultTimeout(120_000);
@@ -214,6 +214,7 @@ test("the supervisor snapshots the board daily and keeps the last seven", async 
   const dir = paths(d.dir).backups;
   mkdirSync(dir, { recursive: true });
   for (let day = 1; day <= 9; day++) writeFileSync(join(dir, `board-2026-01-0${day}.db`), "old");
+  for (const end of ["", "-journal"]) writeFileSync(join(dir, `board-2026-01-10.db.99.tmp${end}`), "half"); // from a supervisor that died copying
   up(d, { TZ: Intl.DateTimeFormat().resolvedOptions().timeZone }); // bun test may run in UTC while its children run in local time
   const today = `board-${new Date().toLocaleDateString("sv")}.db`;
   await until(() => existsSync(join(dir, today)) && readdirSync(dir).length === 7, "the backup and the pruning");
@@ -221,6 +222,23 @@ test("the supervisor snapshots the board daily and keeps the last seven", async 
   const snap = new Database(join(dir, today), { readonly: true });
   expect(snap.query("SELECT body FROM messages WHERE author = 'kei'").get()).toEqual({ body: "keep this safe" });
   snap.close();
+});
+
+test("a snapshot that can't be made is logged, leaves nothing and stops nothing, and is made once it can be", async () => {
+  const d: Dazzle = await fake("true", { agents: ["pike"] });
+  const dir = paths(d.dir).backups, env = { TZ: Intl.DateTimeFormat().resolvedOptions().timeZone };
+  mkdirSync(dir, { recursive: true });
+  Bun.spawnSync(["chmod", "a-w", dir]);
+  const s = up(d, env);
+  await until(() => existsSync(paths(d.dir).log) && readFileSync(paths(d.dir).log, "utf8").includes("snapshot failed"), "the failure in the log");
+  board.post(d.db, { name: "kei", human: true }, { body: "@pike go" });
+  await done(d, "pike");
+  expect(readdirSync(dir)).toEqual([]);
+  s.kill();
+  expect(await s.exited).toBe(0);
+  Bun.spawnSync(["chmod", "u+w", dir]);
+  up(d, env);
+  await until(() => readdirSync(dir).join() === `board-${new Date().toLocaleDateString("sv")}.db`, "the snapshot");
 });
 
 test("transcript --tail shows only the end of a run's output and says what it left out", async () => {
@@ -246,4 +264,42 @@ test("transcript --tail shows only the end of a run's output and says what it le
     expect(r.code).toBe(1);
     expect(r.err).toContain("--tail needs a positive whole number");
   }
+});
+
+test("a command leaves the WAL to SQLite however it ends, instead of flushing it to disk on the way out", async () => {
+  const d = await mk({ agents: ["pike"] }); // d.db stays open, as a supervisor's would
+  const wal = () => statSync(`${paths(d.dir).db}-wal`).size;
+  await dz(d, ["post", "one"]);
+  const size = wal();
+  expect(size).toBeGreaterThan(0); // Bun empties the WAL of a board still open at exit
+  for (const args of [["read"], ["sql", "SELECT nope"], ["reply", "999", "no such message"]]) {
+    const r = await dz(d, args);
+    expect(r.code).toBe(args[0] === "read" ? 0 : 1);
+    expect(wal()).toBeGreaterThanOrEqual(size);
+  }
+  expect(d.db.query("SELECT count(*) AS n FROM messages WHERE body = 'one'").get()).toEqual({ n: 1 });
+});
+
+if (process.platform === "linux") test("a command that wrote syncs before it says so, a read syncs nothing, and a failed sync is an error", async () => {
+  const d = await mk({ agents: ["pike"] });
+  // While this file is there, a sync empties the WAL and removes it: that shows which commands sync.
+  const failed = `${paths(d.dir).db}-wal-unsynced`;
+  const id = board.post(d.db, { name: "kei", human: true }, { body: "@pike look" }).id;
+  d.db.run("INSERT INTO runs (agent, harness, started_at) VALUES ('pike', 'command', ?)", [new Date().toISOString()]);
+  const syncs = async (args: string[]) => {
+    writeFileSync(failed, "");
+    expect((await dz(d, args, { as: "pike" })).code).toBe(0);
+    return !existsSync(failed);
+  };
+  for (const args of [["wait"], ["read"], ["claim", String(id)], ["post", "hi", "--id"], ["sleep", "bye"]]) expect([args[0], await syncs(args)]).toEqual([args[0], true]);
+  await dz(d, ["read"], { as: "pike" });
+  for (const args of [["read"], ["whoami"]]) expect([args[0], await syncs(args)]).toEqual([args[0], false]);
+
+  rmSync(failed, { force: true });
+  mkdirSync(failed); // it can't be removed, as on a disk that goes on failing
+  const r = await dz(d, ["post", "lost?"]);
+  expect([r.code, r.out]).toEqual([1, ""]);
+  expect(r.err).toContain("on the board, so don't send it again");
+  expect((await dz(d, ["read"], { as: "pike" })).code).toBe(1); // it moved a read position
+  expect((await dz(d, ["whoami"], { as: "pike" })).code).toBe(0);
 });

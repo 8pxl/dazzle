@@ -1,10 +1,11 @@
 // `dazzle serve`: what the page is given, and who is allowed to write through it.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as board from "../src/board";
 import { paths } from "../src/dir";
 import { serve } from "../src/serve";
+import { transcript } from "../src/transcript";
 import { CLI, cleanup, type Dazzle, dz, mk, says } from "./helpers";
 
 // These tests start real processes, which is slow on a busy machine. Bun's five seconds failed them for being slow, not wrong.
@@ -256,6 +257,32 @@ test("a changed list is what a full redraw gives, and rows that did not change k
   }
 });
 
+test("a row's HTML is made once, and again for a changed row, for anything else it shows, and on another day", () => {
+  const source = readFileSync(join(import.meta.dir, "..", "src", "ui.html"), "utf8");
+  const code = [/^const same = .*$/m, /^let day = .*$/m, /^function once\([\s\S]*?^}/m].map((part) => source.match(part)![0]).join("\n");
+  const { once, setDay } = new Function(`${code}; return { once, setDay: (d) => (day = d) }`)() as { once: (make: (row: any, ...on: any[]) => string) => (row: any, ...on: any[]) => string; setDay: (d: string) => void };
+  let made = 0;
+  const html = once((row, here, to) => `${++made} ${row.body} ${here} ${to}`), row = { body: "one" }, twin = { body: "one" };
+  setDay("Fri");
+  expect(html(row, false, "")).toBe("1 one false ");
+  expect(html(row, false, "")).toBe("1 one false ");
+  expect(html({ ...row, body: "two" }, false, "")).toBe("2 two false ");
+  expect(html(twin, false, "")).toBe("3 one false ");
+  expect(html(row, true, "")).toBe("4 one true ");
+  expect(html(row, true, "Updates")).toBe("5 one true Updates");
+  setDay("Sat");
+  expect(html(row, true, "Updates")).toBe("6 one true Updates");
+  expect(html(row, true, "Updates")).toBe("6 one true Updates");
+
+  // A thread fetched again: only the messages that did not change stay the same objects.
+  const threads = new Map(), hold = new Function("threads", `${source.match(/^function hold\([\s\S]*?^}/m)![0]}; return hold`)(threads) as (id: number, msgs: unknown[]) => void;
+  const was = [{ id: 1, tags: ["ui"] }, { id: 2, kind: "question" }, { id: 3, tags: [] }], now = [{ id: 1, tags: ["ui", "bug"] }, { id: 2, kind: "update" }, { id: 3, tags: [] }, { id: 4 }];
+  hold(1, was);
+  hold(1, structuredClone(now));
+  expect(threads.get(1)).toEqual(now);
+  expect(threads.get(1).map((m: unknown) => (was as unknown[]).includes(m))).toEqual([false, false, true, false]);
+});
+
 test("writes act as the human: post, reply, resolve with a note, archive, mark seen", async () => {
   const { d, send, state } = await open();
   const human = (await state()).human;
@@ -286,6 +313,21 @@ test("writes act as the human: post, reply, resolve with a note, archive, mark s
   expect(moved.state.inbox.map((m: any) => [m.id, m.update])).toEqual([[ask, true]]);
   expect(moved.thread[0].for_human).toBe("update");
   expect((await send("/api/kind", { id: ask, kind: "spam" })).status).toBe(400);
+});
+
+if (process.platform === "linux") test("the page is told a write is saved only once it is synced, and hears of a sync that failed", async () => {
+  const { d, send } = await open();
+  const failed = `${paths(d.dir).db}-wal-unsynced`; // while it is there, a sync empties the WAL and removes it
+  writeFileSync(failed, "");
+  const all = await Promise.all(["one", "two", "three"].map((body) => send("/api/post", { body })));
+  expect(all.map((r) => r.status)).toEqual([200, 200, 200]);
+  expect(existsSync(failed)).toBe(false);
+  mkdirSync(failed); // it can't be removed, as on a disk that goes on failing
+  const lost = await send("/api/post", { body: "four" });
+  expect(lost.status).toBe(500);
+  expect(((await lost.json()) as any).error).toContain("on the board, so don't send it again");
+  rmdirSync(failed);
+  expect((await send("/api/post", { body: "five" })).status).toBe(200);
 });
 
 test("a message sent again with its key is posted once: after a refusal, at the same moment, and over a restart", async () => {
@@ -407,6 +449,11 @@ test("an agent's page: what it is, what woke its run, the newest output, what it
   const team = (await state()).agents;
   expect(team.find((a: any) => a.name === "quagga")).toMatchObject({ kind: "lead", about: "Just one line without a full stop" });
   expect(team.find((a: any) => a.name === "pike")).toMatchObject({ kind: "member", about: "You are a builder on a software team. You write the code.", run: live, model: expect.any(String) });
+  // A full stop inside a word ends no sentence, and a second sentence without an end is left out.
+  for (const [text, about] of [["Runs v1.2, e.g. as a daemon. Then stops.", "Runs v1.2, e.g. as a daemon."], ["One. A second without an end", "One."]] as const) {
+    writeFileSync(paths(d.dir).persona("quagga"), text);
+    expect((await state()).agents.find((a: any) => a.name === "quagga").about).toBe(about);
+  }
 
   const a = await get("/api/agent/pike");
   expect(a.woke).toEqual([{ reason: "mention", msg: expect.objectContaining({ id: ask.id, body: "@pike look at this" }) }]);
@@ -424,6 +471,65 @@ test("an agent's page: what it is, what woke its run, the newest output, what it
   expect((await get("/api/agent/quagga")).live).toBeNull(); // not running
   expect((await get("/api/agent/nobody")).status).toBe(400);
   expect((await get("/api/run/999")).status).toBe(400);
+});
+
+test("a run's page follows its log as it grows, is cut short or is replaced, and shows what a full read would", async () => {
+  const { d, url } = await open();
+  const event = (text: string) => JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } }) + "\n";
+  // The page asks with what it holds and joins the answer to it, here with the page's own function.
+  const source = readFileSync(join(import.meta.dir, "..", "src", "ui.html"), "utf8");
+  const joined = new Function(`${source.match(/^const joined = .*$/m)![0]} return joined;`)() as (had: any, t: any) => any;
+  const item = (text: string) => JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } }) + "\n";
+  for (const [harness, line] of [["claude-code", event], ["codex", item], ["command", (t: string) => t + "\n"]] as const) {
+    const id = Number(d.db.run("INSERT INTO runs (agent, harness, started_at, status) VALUES ('pike', ?, ?, 'running')", [harness, new Date().toISOString()]).lastInsertRowid);
+    const log = paths(d.dir).run("pike", id, "jsonl");
+    mkdirSync(dirname(log), { recursive: true });
+    // The agent's page and the run's page ask by turns, for 30 lines and for 300, each with what it holds and without.
+    let short: any = {}, long: any = {}, sent = 0;
+    const same = async (last?: string) => {
+      const whole = transcript(d.db, d.dir, String(id), 300), end = transcript(d.db, d.dir, String(id), 30);
+      if (last !== undefined) expect(whole.lines.at(-1)).toBe(last);
+      const a = (await (await fetch(`${url}/api/agent/pike`)).json()) as any, r = (await (await fetch(`${url}/api/run/${id}`)).json()) as any;
+      expect([a.live.lines, a.live.omitted]).toEqual([end.lines, end.omitted!]);
+      expect([r.lines, r.omitted]).toEqual([whole.lines, whole.omitted!]);
+      const more = (await (await fetch(`${url}/api/run/${id}?have=${long.have}`)).json()) as any;
+      short = joined(short, ((await (await fetch(`${url}/api/agent/pike?have=${short.have}`)).json()) as any).live);
+      long = joined(long, more);
+      sent = more.lines.length;
+      expect([short.lines, short.omitted]).toEqual([end.lines, end.omitted!]);
+      expect([long.lines, long.omitted]).toEqual([whole.lines, whole.omitted!]);
+    };
+    await same(); // no log yet
+    writeFileSync(log, "");
+    await same();
+    const zebra = Buffer.from(line("a zebra 🦓"));
+    for (let i = 0; i < zebra.length; i += 5) {
+      appendFileSync(log, zebra.subarray(i, i + 5)); // a line half written, and cut inside a character
+      await same();
+    }
+    await same("a zebra 🦓");
+    appendFileSync(log, Array.from({ length: 400 }, (_, i) => line(`step ${i}`)).join("") + "\n");
+    await same("step 399"); // more than the page shows, since it last asked
+    await same();
+    expect(sent).toBe(0); // no news, no lines
+    appendFileSync(log, line("one more"));
+    await same("one more");
+    expect(sent).toBe(1);
+    appendFileSync(log, '{"text":');
+    await same();
+    appendFileSync(log, '""}\n'); // what a command prints can show half written, and be nothing once finished
+    await same("one more");
+    writeFileSync(log, line("cut short"));
+    await same("cut short");
+    writeFileSync(log, line("another log") + line("longer than the one before"));
+    await same("longer than the one before");
+    rmSync(log);
+    await same();
+    writeFileSync(log, line("back") + "no newline at the end");
+    d.db.run("UPDATE runs SET status = 'ok' WHERE id = ?", [id]);
+    const r = (await (await fetch(`${url}/api/run/${id}`)).json()) as any;
+    expect([r.run.status, r.lines, r.omitted]).toEqual(["ok", ["back", "no newline at the end"], 0]);
+  }
 });
 
 test("an agent's page shows the files in its notes folder, index.md first, and nothing from outside it", async () => {

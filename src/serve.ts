@@ -7,14 +7,14 @@ import { basename, join } from "node:path";
 import { constants, crc32, deflateRawSync } from "node:zlib";
 import { getAgent, roster } from "./agents";
 import * as board from "./board";
-import { getMeta, openDb } from "./db";
+import { getMeta, openDb, synced } from "./db";
 import { Fail, fail, paths } from "./dir";
 import aspekta from "./fonts/AspektaVF.woff2" with { type: "file" };
 import geistMono from "./fonts/GeistMono.woff2" with { type: "file" };
 import { agentConf, appliedFormula } from "./formula";
 import { changed } from "./notice";
 import { supervisorPid } from "./supervisor";
-import { transcript } from "./transcript";
+import { follow } from "./transcript";
 import page from "./ui.html" with { type: "text" };
 import { spentToday } from "./wakes";
 
@@ -26,12 +26,14 @@ const BUILD = Bun.hash(ui).toString(36);
 
 const one = (db: Database, sql: string) => Object.values(db.query(sql).get() as Record<string, unknown>).join(".");
 
-/** A short string that changes whenever anything the page shows could have changed. */
+/** A short string that changes whenever anything the page shows could have changed. Every open tab asks for it every two seconds. */
 function revision(db: Database, dir: string): string {
   return [
     one(db, "SELECT coalesce(max(id), 0) FROM messages"),
-    one(db, "SELECT coalesce(max(id), 0), coalesce(group_concat(CASE status WHEN 'running' THEN id END), '') FROM runs"),
-    one(db, "SELECT coalesce(max(id), 0), count(CASE status WHEN 'pending' THEN 1 END) FROM wakes"),
+    one(db, "SELECT coalesce(max(id), 0) FROM runs"),
+    one(db, "SELECT coalesce(group_concat(id), '') FROM runs WHERE status = 'running'"),
+    one(db, "SELECT coalesce(max(id), 0) FROM wakes"),
+    one(db, "SELECT count(*) FROM wakes WHERE status = 'pending'"),
     getMeta(db, "goal_at"),
     getMeta(db, "formula_at"),
     existsSync(paths(dir).paused) ? "p" : "",
@@ -62,21 +64,22 @@ function state(db: Database, dir: string, rev = revision(db, dir)) {
     rules: f.rules,
     agents: team(db, dir),
     // Only what the lists show: a thread's page asks for its messages, and the log's page for the log.
-    threads: board.keyed(db, board.read(db, human, { state: "any", all: true, limit: 500 }).msgs.map(({ id, channel, body, state, claimed_by, tags, replies, last_id, last_at }) => ({ id, channel, body: line(body), state, claimed_by, tags, replies, last_id, last_at }))),
+    threads: board.keyed(db, board.messages(db, human, { state: "any", all: true, limit: 500 }).map(({ id, channel, body, state, claimed_by, tags, replies, last_id, last_at }) => ({ id, channel, body: line(body), state, claimed_by, tags, replies, last_id, last_at }))),
     inbox: board.inbox(db, false, 200).map((m) => ({ ...m, body: line(m.body) })),
   };
 }
 
 /** The log's last 200 entries, those after `after` only: entries never change, so a page keeps the ones it has. */
-const logAfter = (db: Database, after: number) => board.read(db, { name: "", human: true }, { channel: "log", limit: 200 }).msgs.filter((m) => m.id > after);
+const logAfter = (db: Database, after: number) => board.messages(db, { name: "", human: true }, { channel: "log", limit: 200 }).filter((m) => m.id > after);
 
-const thread = (db: Database, id: number) => board.keyed(db, board.read(db, { name: "", human: true }, { thread: id, limit: 5000 }).msgs);
+const thread = (db: Database, id: number) => board.keyed(db, board.messages(db, { name: "", human: true }, { thread: id, limit: 5000 }));
 
 /** What a persona says the agent is for: the first two sentences of its first paragraph that isn't a heading. */
 function about(persona: string): string {
   const first = persona.split(/\n\s*\n/).find((p) => p.trim() && !p.trim().startsWith("#")) ?? "";
   const text = first.replace(/\s+/g, " ").trim();
-  return (text.match(/[^.!?]+[.!?]+(?=\s|$)/g) ?? [text]).slice(0, 2).join("").trim();
+  // Anchored and read once: a search for each sentence starts again at every character of a list without a full stop.
+  return text.match(/^.*?[.!?](?=\s|$)(?:.*?[.!?](?=\s|$))?/)?.[0] ?? text;
 }
 
 /** The roster, with what each agent is (lead, or its persona's name, such as builder), what that role is for, and its model. */
@@ -91,12 +94,6 @@ function team(db: Database, dir: string) {
       model: agentConf(f, a).model ?? "",
     };
   });
-}
-
-/** A run's output as `dazzle transcript --tail` gives it, without the prompt. */
-function output(db: Database, dir: string, run: number, tail: number) {
-  const { prompt: _, ...t } = transcript(db, dir, String(run), tail);
-  return t;
 }
 
 const NOTE_CHARS = 100_000; // a note longer than this is cut short on the page
@@ -121,7 +118,7 @@ function notes(dir: string, name: string): { file: string; text: string }[] {
 }
 
 /** One agent: what it is doing now and what woke it, the threads it holds, its persona, notes and runs. */
-function agent(db: Database, dir: string, name: string) {
+function agent(db: Database, dir: string, name: string, have: string | null) {
   const a = getAgent(db, name) ?? fail(`no agent named ${name}`);
   const now = team(db, dir).find((r) => r.name === name) ?? null;
   const woke = now?.run
@@ -133,8 +130,8 @@ function agent(db: Database, dir: string, name: string) {
   const persona = paths(dir).persona(name);
   return {
     name, status: a.status, now, woke,
-    live: now?.run ? output(db, dir, now.run, 30) : null,
-    holds: board.read(db, { name, human: false }, { state: "mine", limit: 100 }).msgs,
+    live: now?.run ? follow(db, dir, now.run, 30, have) : null,
+    holds: board.messages(db, { name, human: false }, { state: "mine", limit: 100 }),
     persona: existsSync(persona) ? readFileSync(persona, "utf8") : "",
     notes: notes(dir, name),
     runs: db.query("SELECT id, status, started_at, ended_at, usd, summary FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 100").all(name),
@@ -270,10 +267,11 @@ export function serve(dir: string, o: { port: number; host: string }) {
           if (m) return json(thread(db, Number(m[1])));
           if (url.pathname === "/api/log") return json(logAfter(db, Number(url.searchParams.get("after"))));
           if (url.pathname === "/api/search") return json(search(db, url.searchParams));
+          const have = url.searchParams.get("have"); // the output lines the page already holds
           const who = url.pathname.match(/^\/api\/agent\/([a-z][a-z0-9_-]*)$/);
-          if (who) return json(agent(db, dir, who[1]!));
+          if (who) return json(agent(db, dir, who[1]!, have));
           const run = url.pathname.match(/^\/api\/run\/(\d+)$/);
-          if (run) return json(output(db, dir, Number(run[1]), 300));
+          if (run) return json(follow(db, dir, Number(run[1]), 300, have));
           return new Response("not found", { status: 404 });
         }
         if (req.method !== "POST") return new Response("method not allowed", { status: 405 });
@@ -300,6 +298,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
         if (!run) return new Response("not found", { status: 404 });
         const result = run() as board.Msg | undefined;
         ring(); // the watch does not see what this process writes
+        await synced(db);
         // Answer with the new state, and the thread just touched, so the page updates at once.
         return json({ state: news(b.have), id: result?.id, thread: result ? thread(db, result.id) : undefined });
       } catch (e) {

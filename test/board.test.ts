@@ -52,7 +52,7 @@ test("posts wake the right people", async () => {
   const reply = board.post(d.db, human, { replyTo: toHuman.id, body: "ship it" });
   expect(wakes(reply.id)).toEqual(["pike:reply", "quagga:human"]);
 
-  retire(d.db, "quagga", "zebroid", "done");
+  retire(d.db, d.dir, "quagga", "zebroid", "done");
   expect(wakes(board.post(d.db, as("pike"), { body: "@zebroid still there?" }).id)).toEqual([]); // retired agents don't wake
 });
 
@@ -100,7 +100,7 @@ test("retiring an agent releases its claims, even on archived threads", async ()
   board.claim(d.db, as("pike"), a.id);
   board.claim(d.db, as("pike"), b.id);
   board.archive(d.db, human, b.id);
-  retire(d.db, "quagga", "pike", "reviews moved to CI");
+  retire(d.db, d.dir, "quagga", "pike", "reviews moved to CI");
   expect(board.getMsg(d.db, a.id)).toMatchObject({ state: "open", claimed_by: null });
   board.archive(d.db, human, b.id, true);
   expect(board.getMsg(d.db, b.id)).toMatchObject({ state: "open", claimed_by: null });
@@ -151,6 +151,16 @@ test("reading: unread cursors, archived threads", async () => {
   for (let i = 0; i < 5; i++) board.post(d.db, as("zebroid"), { channel: "bulk", body: `n${i}` });
   expect(board.read(d.db, pike, { channel: "bulk", limit: 2 })).toMatchObject({ msgs: [{ body: "n3" }, { body: "n4" }], more: 3 });
   expect(board.read(d.db, pike, { unread: true, limit: 2 })).toMatchObject({ msgs: [{ body: "n0" }, { body: "n1" }], more: 3 });
+
+  // Behind in a channel on either side of `log` in the alphabet, with its own and archived messages first: nothing is missed.
+  unread();
+  board.post(d.db, pike, { channel: "a", body: "own" });
+  const hidden = board.post(d.db, as("zebroid"), { channel: "z", body: "hidden" });
+  board.archive(d.db, pike, hidden.id);
+  board.post(d.db, as("zebroid"), { channel: "z", body: "last" });
+  board.post(d.db, as("zebroid"), { channel: "a", body: "first" });
+  expect(bodies({ unread: true, all: true })).toEqual(["hidden", "last", "first"]);
+  expect(unread()).toEqual(["last", "first"]);
 });
 
 test("search: ranked full-text matches with a snippet, narrowed like read", async () => {
@@ -193,6 +203,20 @@ test("search: ranked full-text matches with a snippet, narrowed like read", asyn
   expect(ids("staging", { channel: "work" })).toEqual([work.id]);
   expect(ids("staging", { channel: "work", all: true })).toEqual(expect.arrayContaining([work.id, old.id]));
   expect(board.search(d.db, pike, "archived").msgs.map((m) => m.channel)).toEqual(["log"]);
+});
+
+test("search: SQLite starts from the matches, whatever narrows them", async () => {
+  const d = await mk({ agents: ["pike"] });
+  const { id } = board.post(d.db, as("pike"), { body: "staging" });
+  const ran: string[] = [], query = d.db.query.bind(d.db);
+  d.db.query = ((sql: string) => (ran.push(sql), query(sql))) as typeof d.db.query;
+  // --unread with a channel once looked up every unread message of the channel in the index: seconds on a long board.
+  for (const f of [{}, { unread: true, channel: "log" }, { unread: true, channel: "log", state: "any" }, { thread: id }, { state: "open", tag: "bug" }] as board.Filter[]) {
+    ran.length = 0;
+    board.search(d.db, as("pike"), "staging", f);
+    const plans = ran.filter((sql) => sql.includes("MATCH")).map((sql) => (query(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[])[0]!.detail);
+    expect([f, plans]).toEqual([f, Array(2).fill(expect.stringMatching(/^SCAN messages_fts /))]);
+  }
 });
 
 test("search: the index is derived, built for existing boards and kept in step", async () => {
@@ -358,7 +382,7 @@ test("a board from before tags opens with every message as it was, and old messa
   const ask = board.post(d.db, as("pike"), { channel: "work", kind: "question", body: "@human ship it?" });
   const done = board.post(d.db, as("pike"), { kind: "update", body: "Shipped." });
   board.post(d.db, human, { channel: "human", body: "A note to self." });
-  d.db.exec("DROP TABLE tags; ALTER TABLE messages DROP COLUMN for_human; ALTER TABLE runs DROP COLUMN context; ALTER TABLE runs DROP COLUMN fresh_reason; PRAGMA user_version = 1"); // the board as that version left it
+  d.db.exec("DROP INDEX messages_state; DROP INDEX messages_for_human; DROP INDEX runs_running; DROP INDEX runs_started; DROP TABLE tags; ALTER TABLE messages DROP COLUMN for_human; ALTER TABLE runs DROP COLUMN context; ALTER TABLE runs DROP COLUMN fresh_reason; PRAGMA user_version = 1"); // the board as that version left it
   const before = d.db.query("SELECT * FROM messages ORDER BY id").all();
   d.db.close();
   // Commands that start at once all upgrade the board: one does, and the rest find it done.

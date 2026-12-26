@@ -20,6 +20,21 @@ function block(b: any): string | null {
   return null;
 }
 
+/**
+ * Claude Code calls the model again after every command, so after `dazzle sleep` it would do so only to
+ * say goodbye. This hook ends the turn there instead, if the run has really slept. It adds to the human's
+ * own settings and hooks, and starts only after a command that seems to have `dazzle sleep` in it. A turn
+ * ended this way skips `Stop` hooks, so where the human has one, in their settings or a plugin, it does
+ * nothing. If it does nothing or fails, the agent says goodbye as before.
+ */
+const endAtSleep = (slept: string) => {
+  // The next run is shown the reason too, below what woke it.
+  const stop = JSON.stringify({ continue: false, stopReason: "The run that called dazzle sleep ended there, as it should. If you have been woken since, this is a new run: carry on." });
+  const stopHook = `c="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"; p="$CLAUDE_PROJECT_DIR/.claude"; grep -rqs --include='*.json' --exclude-dir=marketplaces '"Stop"' "$c/settings.json" "$c/plugins" "$p/settings.json" "$p/settings.local.json" /etc/claude-code "/Library/Application Support/ClaudeCode"`;
+  const command = `[ -e ${shq(slept)} ] || exit 0; ${stopHook} && exit 0; echo ${shq(stop)}`;
+  return JSON.stringify({ hooks: { PostToolUse: [{ matcher: "Bash", hooks: [{ type: "command", if: "Bash(dazzle sleep *)", command }] }] } });
+};
+
 export const claudeCode: Adapter = {
   command: (o) =>
     [
@@ -33,6 +48,7 @@ export const claudeCode: Adapter = {
       ...(o.permissionMode ? ["--permission-mode", o.permissionMode] : []),
       ...(o.sessionId ? ["--resume", o.sessionId] : []),
       ...(o.live ? ["--input-format", "stream-json", "--replay-user-messages"] : []),
+      ...(o.slept ? ["--settings", endAtSleep(o.slept)] : []),
     ]
       .map(shq)
       .join(" ") + ` < ${shq(o.live ?? o.promptFile)}`,
@@ -59,13 +75,18 @@ export const claudeCode: Adapter = {
       // What the model read at this turn is the session's size. A subagent's turns are its own, not the session's.
       const u = e.type === "assistant" && !e.parent_tool_use_id ? e.message?.usage : undefined;
       const context = u ? (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) : undefined;
-      return text || context ? { text: text || undefined, context } : null;
+      const at = e.type === "user" && typeof e.timestamp === "string" ? e.timestamp : undefined;
+      return text || context || at ? { text: text || undefined, context, at } : null;
     }
+    // Printed when a limit's state changes. `resetsAt` is in seconds.
+    if (e.type === "rate_limit_event") return { lifts: e.rate_limit_info?.status === "rejected" ? e.rate_limit_info.resetsAt * 1000 : 0 };
+    // A run that never began, such as a resume whose session is gone. The session it names is the missing one, not one to resume.
+    if (e.type === "result" && e.is_error && e.num_turns === 0) return { text: `(the run could not start) ${e.errors?.join("; ") ?? e.subtype}` };
     if (e.type === "result") {
       // total_cost_usd counts the whole session, earlier resumed runs included; usage is this turn's alone.
       const u = e.usage ?? {};
       const tokens = (u.input_tokens ?? 0) + (u.output_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
-      return { sessionId: e.session_id, sessionUsd: e.total_cost_usd, tokens, text: e.is_error ? `(the run ended with an error) ${e.result ?? e.subtype}` : undefined };
+      return { sessionId: e.session_id, sessionUsd: e.total_cost_usd, tokens, over: true, text: e.is_error ? `(the run ended with an error) ${e.result ?? e.subtype}` : undefined };
     }
     return null;
   },

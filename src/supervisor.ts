@@ -6,11 +6,12 @@ import { Database } from "bun:sqlite";
 import { spawn } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { ADAPTERS } from "./adapters";
-import { type Agent, getAgent, killGroup, token, workspace } from "./agents";
+import { type Agent, dropFifos, getAgent, killGroup, token, workspace } from "./agents";
 import { log, notice, team } from "./board";
 import { nextFire } from "./cron";
-import { getMeta, openDb, setMeta } from "./db";
+import { closeDb, getMeta, openDb, setMeta } from "./db";
 import { fail, paths, selfArgv, shq, writeAtomic } from "./dir";
 import { agentConf, appliedFormula, type Formula } from "./formula";
 import { changed, nudge } from "./notice";
@@ -19,36 +20,65 @@ import { acceptGoal, goalState } from "./setup";
 import { now } from "./time";
 import type { Run } from "./transcript";
 import { consume, enqueue, type Pushed, pushable, spentToday } from "./wakes";
+import { makeWorktree } from "./worktree";
 
 /** The longest time between two ticks. */
 const TICK_MS = Number(process.env.DAZZLE_TICK_MS) || 2000;
-/** How long a run may keep going after `dazzle sleep` before it is stopped. */
+/** How long a run may keep going after `dazzle sleep` before it is stopped, and how late a live run's shell may be. */
 const GRACE_MS = Number(process.env.DAZZLE_GRACE_MS) || 30_000;
+/** The pause after a crash: it starts at the first, and doubles with each crash in a row up to the second. */
+const PAUSE_MS = 15_000, LONGEST_PAUSE_MS = 15 * 60_000;
+/** A usage limit said to lift later than this is not believed. The longest known is a month. */
+const FAR_MS = 32 * 24 * 60 * 60_000;
+
+/** How old a teammate's message is before it is pushed: `dazzle wait`, which looks every second, returns it first. */
+const WAIT_MS = 1500;
 
 /** A message pushed into a running agent's session. The tag at the start is how its echo is recognised. */
-const pushedText = (m: Pushed, human: string) =>
-  `[dazzle: message #${m.id}] From ${m.author === human ? "the human" : `${m.author}, the lead`}, in ${m.channel}${m.reply_to ? ` (a reply to #${m.reply_to})` : ""}, while you were working:\n\n${m.body}\n\nRead it now and act on it: it may change what you are doing. It counts as read; there is no need to fetch it again.`;
+const pushedText = (m: Pushed, human: string) => {
+  const from = m.author === human ? "the human" : `${m.author}, ${m.mate ? "a teammate" : "the lead"}`;
+  const todo = m.mate ? "It needn't stop your work: deal with it when it suits, before you end your run." : "Read it now and act on it: it may change what you are doing.";
+  return `[dazzle: message #${m.id}] From ${from}, in ${m.channel}${m.reply_to ? ` (a reply to #${m.reply_to})` : ""}, while you were working:\n\n${m.body}\n\n${todo} It counts as read; there is no need to fetch it again.`;
+};
 
 /**
- * The shell for a run that takes messages while it works. The harness reads a FIFO, which a small
- * loop in the run's own shell fills from the input file: the prompt, then each line the supervisor
- * appends. The loop ends when the output shows the turn is over, which closes the harness's input
- * so it exits. Everything is in the run's process group, so the run needs no supervisor to finish.
- * The loop starts once both ends of the FIFO are open, and removes it then: however the run ends,
- * nothing is left behind.
+ * The shell for a run that takes messages while it works. The harness reads a FIFO, fed from the
+ * input file: the prompt, then each line the supervisor appends. A second `tail` hands the output to
+ * `grep`, and the line that shows the turn is over stops both tails, which closes the harness's input
+ * so it exits. All of them sleep until there is something to read. Everything is in the run's process
+ * group, so the run needs no supervisor to finish.
+ * The feeder passes on whole lines only, so stopping its tail never leaves the harness half a message.
+ * The tails write to FIFOs of their own so that the shell knows their pids: a tail left alone notices
+ * that its reader is gone only when it next has something to write. Each FIFO is removed once both
+ * its ends are open, or at the end if the harness died before that: nothing is left behind.
+ * If a part of this fails, the supervisor sees to it that the run still ends: see `rescue`.
  */
-const liveShell = (cmd: string, input: string, fifo: string, out: string, exit: string, done: string) =>
-  `mkfifo ${fifo} || { echo 1 > ${exit}; exit; }
-(rm -f ${fifo}; n=0; while :; do
-  t=$(($(wc -l < ${input})))
-  if [ "$t" -gt "$n" ]; then tail -n +$((n + 1)) ${input} | head -n $((t - n)); n=$t; fi
-  tail -c 1000000 ${out} 2>/dev/null | grep -Eq ${shq(done)} && break
-  sleep 1
-done) > ${fifo} &
-feed=$!
+export const liveShell = (cmd: string, input: string, fifo: string, out: string, exit: string, done: string) =>
+  `mkfifo ${fifo} ${fifo}.in ${fifo}.out || { rm -f ${fifo} ${fifo}.in ${fifo}.out; echo 1 > ${exit}; exit; }
+: > ${out}
+tail -n +1 -f ${input} > ${fifo}.in & tail_in=$!
+tail -n +1 -f ${out} > ${fifo}.out & tail_out=$!
+(rm -f ${fifo} ${fifo}.in; while IFS= read -r line; do printf '%s\\n' "$line"; done) < ${fifo}.in > ${fifo} & feed=$!
+(rm -f ${fifo}.out; grep -Eq ${shq(done)} && kill $tail_in $tail_out) < ${fifo}.out & scan=$!
 ${cmd} > ${out} 2>&1; code=$?
-kill $feed 2>/dev/null
+kill $tail_in $tail_out $feed $scan 2>/dev/null
+rm -f ${fifo} ${fifo}.in ${fifo}.out
 echo $code > ${exit}`;
+
+/**
+ * What the thread that makes the day's snapshot runs. The copy gets its real name only when it is whole
+ * and SQLite has put it on disk. Tried on a nearly full disk, it would take the last room from the board
+ * each time, so it needs twice what it will use.
+ */
+const COPY = `
+const { workerData: { board, dir, tmp, file } } = require("node:worker_threads");
+const { renameSync, statfsSync, statSync } = require("node:fs"), { Database } = require("bun:sqlite");
+const disk = statfsSync(dir);
+if (disk.bavail * disk.bsize < 2 * statSync(board).size) throw new Error("too little room on the disk");
+const db = new Database(board, { readonly: true });
+db.run("VACUUM INTO ?", [tmp]);
+db.close();
+renameSync(tmp, file);`;
 
 const alive = (pid: number) => {
   try {
@@ -92,13 +122,24 @@ export function fireSchedules(db: Database, f: Formula, from: Date, to: Date): v
 export class Supervisor {
   db: Database;
   f!: Formula;
+  private making = false; // git is making a worktree: one at a time, since several at once fight over the disk
+  private tried = new Set<string>(); // agents whose worktree git has just made, or could not make
+  copy?: Worker; // the thread making the day's snapshot, while it does
   private p: ReturnType<typeof paths>;
   private offsets = new Map<number, number>(); // how far into each run's output we've read
+  private heard = new Map<number, string>(); // when the last command of each run, as far as we've read, came back
+  private late = new Map<number, number[]>(); // messages each run was shown after it had slept
+  private over = new Map<number, number>(); // when we first saw each run end a turn; Infinity once rescued
   private minute = "";
+  private lifts = new Map<number, number>(); // when the usage limit that refuses a run lifts
+  private early = new Set<string>(); // agents whose last pause was cut short, to end as a limit lifts
 
   constructor(private dir: string) {
     this.p = paths(dir);
     this.db = openDb(this.p.db);
+    // It notes each run's session, tokens and spend as they stream in, too often to wait for the disk.
+    // A power cut can drop its last few notes; the next command that writes syncs them with its own.
+    this.db.exec("PRAGMA synchronous = NORMAL");
   }
 
   say(line: string): void {
@@ -113,10 +154,12 @@ export class Supervisor {
     // Agents call `dazzle`; make sure that resolves to this same build.
     writeAtomic(join(this.p.bin, "dazzle"), `#!/bin/sh\nexec ${selfArgv().map(shq).join(" ")} "$@"\n`, 0o755);
     // Re-adopt runs from before a restart. A recorded pid that now belongs to something else is not ours.
-    for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running' AND pid IS NOT NULL").all() as Run[]) {
-      if (!alive(r.pid!)) continue;
-      const cmd = Bun.spawnSync(["ps", "-ww", "-o", "command=", "-p", String(r.pid)]).stdout.toString();
-      if (cmd.includes(this.p.run(r.agent, r.id, "jsonl"))) this.say(`adopted run ${r.id} (${r.agent}, pid ${r.pid})`);
+    // One `ps` tells about all of them, a line for each, since starting one takes far longer than what it does.
+    const live = (this.db.query("SELECT * FROM runs WHERE status = 'running' AND pid IS NOT NULL ORDER BY id").all() as Run[]).filter((r) => alive(r.pid!));
+    const ps = live.length ? Bun.spawnSync(["ps", "-ww", "-o", "pid=", "-o", "command=", "-p", live.map((r) => r.pid).join(",")]).stdout.toString() : "";
+    const lines = new Map(ps.split("\n").map((line) => [parseInt(line), line]));
+    for (const r of live) {
+      if (lines.get(r.pid!)?.includes(this.p.run(r.agent, r.id, "jsonl"))) this.say(`adopted run ${r.id} (${r.agent}, pid ${r.pid})`);
       else this.db.run("UPDATE runs SET pid = NULL WHERE id = ?", [r.id]);
     }
   }
@@ -137,7 +180,27 @@ export class Supervisor {
          WHERE w.status = 'pending' AND w.due_at <= ? AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.agent = w.agent AND r.status = 'running')`,
       )
       .all(now()) as { agent: string }[];
-    for (const { agent } of due) this.start(getAgent(this.db, agent)!);
+    for (const { agent } of due) if (this.housed(getAgent(this.db, agent)!)) this.start(getAgent(this.db, agent)!);
+  }
+
+  /** False until git has made the agent's worktree. What wakes the agent waits, and the tick after that starts it, there or in the project root. */
+  private housed(a: Agent): boolean {
+    if (agentConf(this.f, a).workspace !== "worktree" || this.tried.delete(a.name)) return true;
+    if (this.making && !existsSync(this.p.workspace(a.name))) return false;
+    try {
+      const state = makeWorktree(this.dir, a.name, (line) => log(this.db, line), () => {
+        this.making = false;
+        this.tried.add(a.name);
+        nudge(this.dir);
+      });
+      if (state !== "started") return !state;
+      this.making = true;
+      this.say(`git is making ${a.name}'s worktree`);
+      return false;
+    } catch (e) {
+      this.say(`${a.name}'s worktree: ${(e as Error).message}`);
+      return true;
+    }
   }
 
   /** How long the next tick can wait if nothing happens: less than usual if a timer, a retry or a schedule comes due after `from`. */
@@ -176,15 +239,30 @@ export class Supervisor {
     if (end < 0) return;
     this.offsets.set(r.id, from + end + 1);
     const parse = (ADAPTERS[r.harness] ?? ADAPTERS.command!).parse;
-    let context: number | undefined, slept: boolean | undefined, tokens: number | undefined;
+    let context: number | undefined, slept: string | null | undefined, tokens: number | undefined;
     for (const line of buf.subarray(0, end).toString().split("\n")) {
       const e = parse(line);
       if (!e) continue;
       if (e.context !== undefined) context = e.context;
+      // If the model answers after all (on paid extra usage, say), the limit isn't what ends the run.
+      if (e.lifts !== undefined) this.lifts.set(r.id, e.lifts);
+      else if (e.context) this.lifts.delete(r.id);
       if (e.sessionId) this.db.run("UPDATE runs SET session_id = ? WHERE id = ?", [e.sessionId, r.id]);
-      // A pushed message the agent has now been shown counts as read, by this run. Not once the run has
-      // slept: the agent has said goodbye and won't act on it, so it wakes the next run instead.
-      if (e.shown && !(slept ??= !!(this.db.query("SELECT slept_at FROM runs WHERE id = ?").get(r.id) as Run).slept_at)) consume(this.db, r.agent, [e.shown], r.id);
+      // A pushed message the agent has now been shown counts as read, by this run. Not one it was shown
+      // after `dazzle sleep` came back: the agent has said goodbye, so it wakes the next run instead,
+      // unless the agent runs another command after all. We may be reading this well after it happened,
+      // so the lines' own times decide.
+      if (e.shown) {
+        if (slept === undefined) slept = (this.db.query("SELECT slept_at FROM runs WHERE id = ?").get(r.id) as Run).slept_at;
+        if (!slept || (this.heard.get(r.id) ?? slept) < slept) consume(this.db, r.agent, [e.shown], r.id);
+        else this.late.set(r.id, [...(this.late.get(r.id) ?? []), e.shown]);
+      }
+      if (e.at) {
+        this.heard.set(r.id, e.at);
+        consume(this.db, r.agent, this.late.get(r.id) ?? [], r.id);
+        this.late.delete(r.id);
+      }
+      if (e.over && !this.over.has(r.id)) this.over.set(r.id, Date.now());
       if (e.usd !== undefined) this.db.run("UPDATE runs SET usd = ? WHERE id = ?", [e.usd, r.id]);
       if (e.tokens !== undefined) tokens = (tokens ?? 0) + e.tokens;
       // A session total, less what this agent's earlier runs in the same session were already charged.
@@ -200,38 +278,105 @@ export class Supervisor {
     if (tokens !== undefined) this.db.run("UPDATE runs SET tokens = ? + iif(?, 0, coalesce(tokens, 0)) WHERE id = ?", [tokens, from === 0 ? 1 : 0, r.id]);
   }
 
+  /**
+   * The session a run resumes: that of the agent's run before it. None if the agent or the lead asked for a
+   * fresh one, or if that run never got a session (a failed resume lands here, and so falls back to a fresh start).
+   */
+  private resumes(agent: string, harness: string, before = Number.MAX_SAFE_INTEGER): string | undefined {
+    const last = this.db.query("SELECT session_id, fresh, harness FROM runs WHERE agent = ? AND id < ? ORDER BY id DESC LIMIT 1").get(agent, before) as Pick<Run, "session_id" | "fresh" | "harness"> | null;
+    return last && !last.fresh && last.harness === harness ? (last.session_id ?? undefined) : undefined;
+  }
+
+  /**
+   * Did a crashed run fail to resume its session, for example because the session's file is gone? It then never
+   * had one, so the next run starts fresh: this can't happen twice in a row. A harness that was killed or could
+   * not be run at all (exit codes from 126) says nothing about the session.
+   */
+  private lostSession(r: Run): boolean {
+    return !!r.exit_code && r.exit_code < 126 && !r.session_id && !!this.resumes(r.agent, r.harness, r.id);
+  }
+
   private reap(): void {
-    for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running'").all() as Run[]) {
+    for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running' ORDER BY id").all() as Run[]) {
       this.ingest(r);
       const exitFile = this.p.run(r.agent, r.id, "exit");
       if (r.pid && existsSync(exitFile) && !statSync(exitFile).size && alive(r.pid)) continue; // about to be written
       if (r.pid && !existsSync(exitFile) && alive(r.pid)) {
+        this.rescue(r);
         if (!r.slept_at || Date.now() - Date.parse(r.slept_at) < GRACE_MS) continue;
         killGroup(r.pid); // it said goodbye a while ago and is still here
       }
+      dropFifos(this.dir, r.agent, r.id);
       this.ingest(r); // what it wrote between the first read and its exit, such as its cost
-      const code = existsSync(exitFile) ? Number(readFileSync(exitFile, "utf8")) : null;
+      // Empty once the process is gone: the disk was full, so nobody knows how it ended.
+      const gone = !r.pid || !alive(r.pid);
+      const code = existsSync(exitFile) && (!gone || statSync(exitFile).size) ? Number(readFileSync(exitFile, "utf8")) : null;
       this.offsets.delete(r.id);
+      this.over.delete(r.id);
+      this.heard.delete(r.id);
+      this.late.delete(r.id);
+      // Given no prompt, a harness ends well without a word. What woke the run must not be lost with it.
+      const unprompted = this.unprompted(r);
       // A run that said goodbye with `dazzle sleep` ended well however its process exited.
-      if (r.slept_at || code === 0) {
+      if (r.slept_at || (code === 0 && !unprompted)) {
         this.db.run("UPDATE runs SET status = 'ok', ended_at = ?, exit_code = ? WHERE id = ? AND status = 'running'", [now(), code, r.id]);
+        this.lifts.delete(r.id);
+        this.early.delete(r.agent);
         this.say(`run ${r.id} (${r.agent}) ended`);
         continue;
       }
       this.db.transaction(() => {
         this.db.run("UPDATE runs SET status = 'crashed', ended_at = ?, exit_code = ? WHERE id = ?", [now(), code, r.id]);
         // Nothing the run was woken for is lost: its wakes go back in the queue, after a growing pause.
-        const recent = this.db.query("SELECT status FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 8").all(r.agent) as { status: string }[];
+        // A lost session is not counted and needs no pause: the fresh start that follows shows whether the agent works.
+        const recent = this.db.query("SELECT * FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 16").all(r.agent) as Run[];
         const streak = recent.findIndex((x) => x.status !== "crashed");
-        const n = streak < 0 ? recent.length : streak;
-        const retryAt = new Date(Date.now() + Math.min(15_000 * 2 ** (n - 1), 15 * 60_000)).toISOString();
+        const n = this.lostSession(recent[0]!) ? 0 : recent.slice(0, streak < 0 ? undefined : streak).filter((x) => !this.lostSession(x)).length;
+        let pause = n && Math.min(PAUSE_MS * 2 ** (n - 1), LONGEST_PAUSE_MS);
+        // Refused by a usage limit, the agent tries again the moment it lifts. Until then it tries at the slowest
+        // pace: not faster, as each refused try leaves its prompt in the session, but not never, as a limit can be
+        // lifted early. No pause is cut short twice in a row, so a limit that always says "soon" can't make a loop.
+        const at = Date.now(), left = (this.lifts.get(r.id) ?? 0) - at, short = left < pause;
+        const known = left > 0 && left < FAR_MS && !(short && this.early.has(r.agent));
+        if (known) pause = Math.min(left, LONGEST_PAUSE_MS);
+        this.early[known && short ? "add" : "delete"](r.agent);
+        const retryAt = new Date(at + pause).toISOString();
         this.db.run("UPDATE wakes SET status = 'pending', run_id = NULL, due_at = ? WHERE run_id = ? AND status = 'taken'", [retryAt, r.id]);
         const lead = team(this.db).lead;
-        const why = code === null ? "its process was killed" : `exit code ${code}`;
+        const why = code === null ? "its process was killed" : code === 0 ? "it never got its prompt" : `exit code ${code}`;
         log(this.db, `${r.agent}'s run ${r.id} crashed (${why}). What woke it is queued again. See: dazzle transcript ${r.id}`, n === 1 && lead && lead !== r.agent ? [lead] : []);
       }).immediate();
+      this.lifts.delete(r.id);
       this.say(`run ${r.id} (${r.agent}) crashed`);
     }
+  }
+
+  /** A live run whose harness has not reported a session, which it does as soon as it reads its prompt. */
+  private unprompted(r: Run): boolean {
+    return existsSync(this.p.run(r.agent, r.id, "stdin")) && !(this.db.query("SELECT session_id FROM runs WHERE id = ?").get(r.id) as Run).session_id;
+  }
+
+  /**
+   * The safety net under liveShell, for when a part of it has failed. If the turn was over a while ago,
+   * close the harness's input as the shell should have: stop the feeder, which with its sibling is the
+   * only child of the run's shell that has the FIFO in its command line. The harness is left to finish
+   * what it is doing. An output that stopped in the middle of a line that long ago counts as over too:
+   * the disk was full, and the line that ends the turn may never have been written.
+   * If the harness has not had its prompt after ten times as long, end the run.
+   */
+  private rescue(r: Run): void {
+    const over = this.over.get(r.id) ?? this.cutOff(r) ?? Infinity;
+    if (Date.now() - over >= GRACE_MS) {
+      this.over.set(r.id, Infinity);
+      if (Bun.spawnSync(["pkill", "-P", String(r.pid), "-f", "[.]fifo"]).exitCode === 0) this.say(`run ${r.id} (${r.agent}) was over but still open; closed its input`);
+    } else if (Date.now() - Date.parse(r.started_at) >= 10 * GRACE_MS && this.unprompted(r)) killGroup(r.pid!);
+  }
+
+  /** When a live run's output last grew, if it ends in the middle of a line. */
+  private cutOff(r: Run): number | undefined {
+    if (!existsSync(this.p.run(r.agent, r.id, "stdin"))) return undefined;
+    const out = statSync(this.p.run(r.agent, r.id, "jsonl"), { throwIfNoEntry: false });
+    return out && out.size > (this.offsets.get(r.id) ?? 0) ? out.mtimeMs : undefined;
   }
 
   private start(a: Agent): void {
@@ -239,11 +384,9 @@ export class Supervisor {
     const adapter = ADAPTERS[conf.harness]!;
     const { id, wakes, sessionId } = this.db
       .transaction(() => {
-        // Stay alive by default: resume the last session unless the agent or the lead asked for a fresh one,
-        // or the last run never got a session (a failed resume lands here, and so falls back to a fresh start).
+        // Stay alive by default: resume the last session.
         // Read under the write lock, so a lead's `dazzle fresh` can't land between this and the new run.
-        const last = this.db.query("SELECT session_id, fresh, harness FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 1").get(a.name) as Pick<Run, "session_id" | "fresh" | "harness"> | null;
-        const sessionId = last && !last.fresh && last.harness === conf.harness ? (last.session_id ?? undefined) : undefined;
+        const sessionId = this.resumes(a.name, conf.harness);
         const id = Number(this.db.run("INSERT INTO runs (agent, harness, started_at) VALUES (?, ?, ?)", [a.name, conf.harness, now()]).lastInsertRowid);
         this.db.run("UPDATE wakes SET status = 'taken', run_id = ? WHERE agent = ? AND status = 'pending' AND due_at <= ?", [id, a.name, now()]);
         return { id, sessionId, wakes: this.db.query("SELECT id, reason, source_msg FROM wakes WHERE run_id = ?").all(id) as Wake[] };
@@ -255,9 +398,10 @@ export class Supervisor {
       const file = (ext: string) => this.p.run(a.name, id, ext);
       const prompt = buildPrompt(this.db, this.dir, this.f, a, { runId: id, resumed: !!sessionId, cwd, wakes });
       writeAtomic(file("prompt"), prompt);
-      const live = conf.push_messages && adapter.push ? file("fifo") : undefined;
+      // Unset means on only where it has been tried: nobody has run a live run's shell on macOS yet.
+      const live = (conf.push_messages ?? process.platform === "linux") && adapter.push ? file("fifo") : undefined;
       if (live) writeAtomic(file("stdin"), adapter.push!.line(prompt) + "\n");
-      const cmd = adapter.command({ promptFile: file("prompt"), sessionId, model: conf.model, effort: conf.effort, permissionMode: conf.permission_mode, command: conf.command, live });
+      const cmd = adapter.command({ promptFile: file("prompt"), sessionId, model: conf.model, effort: conf.effort, permissionMode: conf.permission_mode, command: conf.command, live, slept: file("slept") });
       const env: Record<string, string> = {};
       for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !adapter.strip?.test(k)) env[k] = v;
       Object.assign(env, adapter.env, {
@@ -284,17 +428,18 @@ export class Supervisor {
   }
 
   /**
-   * Hand what the human and the lead write to an agent to its run, if the run takes messages while it
-   * works. A wake is marked as pushed (its run_id set, still pending) before its line is written, so
-   * a message is never pushed twice. It stays pending until the agent is shown it (see ingest); if the
-   * run ends first, the next run is woken for it as if it had never been pushed.
+   * Hand what others write to an agent to its run, if the run takes messages while it works. A wake is
+   * marked as pushed (its run_id set, still pending) before its line is written, so a message is never
+   * pushed twice. It stays pending until the agent is shown it (see ingest); if the run ends first, the
+   * next run is woken for it as if it had never been pushed.
    */
   private push(): void {
     const t = team(this.db);
-    for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running' AND slept_at IS NULL").all() as Run[]) {
+    for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running' AND slept_at IS NULL ORDER BY id").all() as Run[]) {
       const input = this.p.run(r.agent, r.id, "stdin"), adapter = ADAPTERS[r.harness];
       if (!adapter?.push || !existsSync(input)) continue;
-      for (const m of pushable(this.db, r.agent, t.human, t.lead)) {
+      for (const m of pushable(this.db, r.agent, r.id, t.human, t.lead)) {
+        if (m.mate && Date.now() - Date.parse(m.due_at) < WAIT_MS) continue;
         if (!this.db.run("UPDATE wakes SET run_id = ? WHERE id = ? AND status = 'pending' AND run_id IS NULL", [r.id, m.wake]).changes) continue;
         appendFileSync(input, adapter.push.line(pushedText(m, t.human)) + "\n");
         this.say(`pushed #${m.id} to run ${r.id} (${r.agent})`);
@@ -318,11 +463,32 @@ export class Supervisor {
 
     // One snapshot a day, the last seven kept.
     const backup = join(this.p.backups, `board-${today}.db`);
-    if (!existsSync(backup)) {
-      mkdirSync(this.p.backups, { recursive: true });
-      db.run("VACUUM INTO ?", [backup]);
-      for (const old of readdirSync(this.p.backups).filter((n) => /^board-.*\.db$/.test(n)).sort().slice(0, -7)) rmSync(join(this.p.backups, old));
-    }
+    if (!this.copy && !existsSync(backup)) this.snapshot(backup);
+  }
+
+  /**
+   * Copy the board in a thread of its own: a big one takes many seconds, and nothing would wake meanwhile.
+   * The thread ends with this process, however that ends, so there is never a second copy at work. What a
+   * copy cut short leaves behind doesn't have a snapshot's name, and is removed before the next one.
+   */
+  private snapshot(file: string): void {
+    const dir = this.p.backups;
+    const remove = (names: string[]) => names.forEach((n) => rmSync(join(dir, n)));
+    const clear = () => remove(readdirSync(dir).filter((n) => /^board-.*\.tmp/.test(n))); // SQLite's journal for it too
+    mkdirSync(dir, { recursive: true });
+    clear();
+    let error: Error | undefined;
+    this.copy = new Worker(COPY, { eval: true, workerData: { board: this.p.db, dir, tmp: `${file}.${process.pid}.tmp`, file } });
+    this.copy.unref(); // `down` doesn't wait for it
+    this.copy.on("error", (e: Error) => (error = e));
+    this.copy.on("exit", () => {
+      this.copy = undefined;
+      try {
+        clear();
+        if (error) this.say(`the day's snapshot failed, trying again in a minute: ${error.message}`);
+        else remove(readdirSync(dir).filter((n) => /^board-.*\.db$/.test(n)).sort().slice(0, -7));
+      } catch {} // on a full disk even the log can't be written; the next try tidies and says it again
+    });
   }
 }
 
@@ -359,7 +525,9 @@ export async function up(dir: string): Promise<void> {
   }
   s.say("supervisor down");
   rmSync(p.pid, { force: true });
-  lock.close();
+  // A copy goes on until this process is gone. The lock is held as long, so the next supervisor can't start a second one beside it.
+  if (s.copy) process.on("exit", () => void lock);
+  else lock.close();
 }
 
 /** Start the supervisor in the background and return once it holds the lock. */
@@ -389,13 +557,16 @@ export async function down(dir: string, kill: boolean): Promise<{ stopped: boole
   }
   if (lockHeld(dir)) fail(`the supervisor (pid ${pid}) didn't stop`);
   const db = openDb(paths(dir).db);
-  const runs = db.query("SELECT id, pid FROM runs WHERE status = 'running'").all() as { id: number; pid: number | null }[];
+  const runs = db.query("SELECT id, agent, pid FROM runs WHERE status = 'running'").all() as { id: number; agent: string; pid: number | null }[];
   if (kill) {
-    for (const r of runs) if (r.pid) killGroup(r.pid);
+    for (const r of runs) {
+      if (r.pid) killGroup(r.pid);
+      dropFifos(dir, r.agent, r.id);
+    }
     db.run("UPDATE runs SET status = 'killed', ended_at = ? WHERE status = 'running'", [now()]);
     // What those runs were woken for goes back in the queue for the next `dazzle up`.
     db.run(`UPDATE wakes SET status = 'pending', run_id = NULL WHERE status = 'taken' AND run_id IN (${runs.map((r) => r.id).join(",") || "NULL"})`);
   }
-  db.close();
+  closeDb(db);
   return { stopped: !!pid, runs: runs.length };
 }

@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { ADAPTERS } from "../src/adapters";
 
 // Lines in the shape `claude -p --output-format stream-json --verbose` printed on 2026-12-24 (v2.1.354).
@@ -22,6 +25,11 @@ test("claude-code: session, cost and a readable transcript come out of its outpu
   const turn = (extra: string) => ADAPTERS["claude-code"]!.parse(`{"type":"assistant"${extra},"message":{"content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":3,"cache_creation_input_tokens":200,"cache_read_input_tokens":84000,"output_tokens":9}}}`);
   expect(turn("")).toEqual({ text: "hi", context: 84203 });
   expect(turn(`,"parent_tool_use_id":"t9"`)).toEqual({ text: "hi", context: undefined });
+  // Printed by v2.1.358, run against a fake API: a limit that is reached, and a resume whose session is gone. The second names a session that isn't there.
+  const parse = ADAPTERS["claude-code"]!.parse;
+  expect(parse(`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1798213340,"rateLimitType":"five_hour","overageStatus":"rejected","isUsingOverage":false},"session_id":"14f0563e"}`)).toEqual({ lifts: 1798213340_000 });
+  expect(parsed[1]).toEqual({ lifts: 0 });
+  expect(parse(`{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"session_id":"11111111-2222","total_cost_usd":0,"usage":{},"errors":["No conversation found with session ID: 11111111-2222"]}`)).toEqual({ text: "(the run could not start) No conversation found with session ID: 11111111-2222" });
   // Anything that isn't JSON (a crash message on stderr, say) is kept as it is.
   expect(ADAPTERS["claude-code"]!.parse("Error: No conversation found with session ID x")).toEqual({ text: "Error: No conversation found with session ID x" });
 });
@@ -33,6 +41,24 @@ test("claude-code: the command never limits turns and reads the prompt from the 
   expect(Number(c.env!.BASH_MAX_TIMEOUT_MS)).toBeGreaterThanOrEqual(2 * 60 * 60 * 1000); // a two-hour `dazzle wait` survives
   for (const leaked of ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT"]) expect(c.strip!.test(leaked)).toBe(true);
   for (const kept of ["CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_API_KEY", "PATH"]) expect(c.strip!.test(kept)).toBe(false);
+});
+
+test("claude-code: the hook that ends a run at `dazzle sleep` stops only a run that slept, and never where the human has a Stop hook", () => {
+  const root = mkdtempSync(join(tmpdir(), "dazzle-hook-")), slept = join(root, "it's 1.slept"), claude = join(root, ".claude");
+  mkdirSync(claude);
+  writeFileSync(join(claude, "settings.json"), `{"hooks":{"SubagentStop":[]}}`);
+  // What the shell hands to `claude` as --settings, and what that hook then prints.
+  const cmd = ADAPTERS["claude-code"]!.command({ promptFile: "/dev/null", slept }).replace("'claude'", "printf '%s\\n'");
+  const settings = JSON.parse(Bun.spawnSync(["sh", "-c", cmd]).stdout.toString().split("--settings\n")[1]!);
+  const hook = settings.hooks.PostToolUse[0].hooks[0];
+  const run = () => Bun.spawnSync(["sh", "-c", hook.command], { env: { PATH: process.env.PATH, HOME: join(root, "home"), CLAUDE_PROJECT_DIR: root } });
+  expect(run().stdout.toString()).toBe("");
+  writeFileSync(slept, "");
+  expect(JSON.parse(run().stdout.toString())).toMatchObject({ continue: false });
+  writeFileSync(join(claude, "settings.local.json"), `{"hooks":{"Stop":[]}}`);
+  expect(run().stdout.toString()).toBe("");
+  expect(run().exitCode).toBe(0);
+  rmSync(root, { recursive: true });
 });
 
 test("command: placeholders are filled and shell-quoted", () => {

@@ -20,7 +20,7 @@ export function doctor(db: Database, dir: string, f: Formula): Check[] {
   add("supervisor", pid ? "ok" : "warn", pid ? `running (pid ${pid})${paused ? ", paused: nothing wakes until `dazzle resume`" : ""}` : "not running, so nothing wakes. Start it with `dazzle up --daemon` or `dazzle install`");
 
   // Runs marked running whose process is gone. A live supervisor clears these within a tick.
-  const orphans = (db.query("SELECT id, agent, pid FROM runs WHERE status = 'running'").all() as { id: number; agent: string; pid: number | null }[]).filter((r) => {
+  const orphans = (db.query("SELECT id, agent, pid FROM runs WHERE status = 'running' ORDER BY id").all() as { id: number; agent: string; pid: number | null }[]).filter((r) => {
     try {
       return !r.pid || (process.kill(r.pid, 0), false);
     } catch {

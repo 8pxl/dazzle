@@ -1,6 +1,6 @@
 // Who is on the team: identity tokens, the name pool, hire and retire.
 import type { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import defaultNames from "../assets/names.txt" with { type: "text" };
 import { log, team } from "./board";
@@ -83,9 +83,8 @@ export function hire(
     .immediate();
 }
 
-export function retire(db: Database, by: string, name: string, why: string): void {
-  let pid: number | null = null;
-  db.transaction(() => {
+export function retire(db: Database, dir: string, by: string, name: string, why: string): void {
+  const run = db.transaction(() => {
     const a = getAgent(db, name) ?? fail(`no agent named "${name}"`);
     if (a.status === "retired") fail(`${name} is already retired`);
     if (a.role === "lead") fail("the lead can't be retired");
@@ -95,12 +94,14 @@ export function retire(db: Database, by: string, name: string, why: string): voi
     db.run("UPDATE messages SET state = 'open', claimed_by = NULL, state_by = ?, state_at = ? WHERE claimed_by = ? AND state = 'claimed'", [by, t, name]);
     db.run("UPDATE messages SET prev_state = 'open', claimed_by = NULL WHERE claimed_by = ?", [name]);
     db.run("DELETE FROM wakes WHERE agent = ? AND status = 'pending'", [name]);
-    const run = db.query("SELECT pid FROM runs WHERE agent = ? AND status = 'running'").get(name) as { pid: number | null } | null;
-    pid = run?.pid ?? null;
+    const run = db.query("SELECT id, pid FROM runs WHERE agent = ? AND status = 'running'").get(name) as { id: number; pid: number | null } | null;
     db.run("UPDATE runs SET status = 'killed', ended_at = ? WHERE agent = ? AND status = 'running'", [t, name]);
     log(db, `${by} retired ${name}: ${why}`);
+    return run;
   }).immediate();
-  if (pid) killGroup(pid);
+  if (!run) return;
+  if (run.pid) killGroup(run.pid);
+  dropFifos(dir, name, run.id);
 }
 
 /**
@@ -128,21 +129,20 @@ export function killGroup(pid: number): void {
   } catch {}
 }
 
+/** Remove what a live run's shell leaves if it is killed before it could do so itself. */
+export function dropFifos(dir: string, agent: string, run: number): void {
+  for (const ext of ["fifo", "fifo.in", "fifo.out"]) rmSync(paths(dir).run(agent, run, ext), { force: true });
+}
+
 /**
- * Where an agent works. `worktree` gives it its own git worktree on branch dazzle/<name>, or the
- * project root if the project isn't a git repo. `shared` is the project root. `private` is a scratch folder.
+ * Where an agent works. `worktree` gives it its own git worktree on branch dazzle/<name>, which worktree.ts
+ * makes before its first run, or the project root if git couldn't. `shared` is the project root. `private` is a scratch folder.
  */
 export function workspace(dir: string, name: string, mode: string, create = false): string {
   const root = dirname(dir), ws = paths(dir).workspace(name);
-  if (mode === "shared") return root;
+  if (mode === "shared" || (mode === "worktree" && existsSync(paths(dir).checkout(name)))) return root;
   if (existsSync(ws)) return ws;
-  if (mode === "worktree") {
-    const git = (...args: string[]) => Bun.spawnSync(["git", "-C", root, ...args], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
-    if (!git("rev-parse", "--verify", "HEAD")) return root;
-    if (create) mkdirSync(dirname(ws), { recursive: true });
-    if (create && !git("worktree", "add", "-b", `dazzle/${name}`, ws) && !git("worktree", "add", ws, `dazzle/${name}`)) return root;
-    return create ? ws : root;
-  }
-  if (create) mkdirSync(ws, { recursive: true });
-  return create ? ws : root;
+  if (mode === "worktree" || !create) return root;
+  mkdirSync(ws, { recursive: true });
+  return ws;
 }
