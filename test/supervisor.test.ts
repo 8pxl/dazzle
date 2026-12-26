@@ -425,6 +425,19 @@ test("wait blocks until something arrives, and never returns the same thing twic
   expect((await dz(d, ["wait", "--timeout", "0.3s", "--json"], { as: "zebroid" })).json()).toEqual([]);
 });
 
+test("a wait left behind by a run that is over ends, and takes no message from the next run", async () => {
+  const d = await mk({ agents: ["pike", "zebroid"] });
+  const run = Number(d.db.run("INSERT INTO runs (agent, harness, started_at) VALUES ('zebroid', 'command', ?)", [new Date().toISOString()]).lastInsertRowid);
+  const left = dz(d, ["wait", "--timeout", "20s"], { as: "zebroid", run });
+  await sleep(400);
+  d.db.run("UPDATE runs SET status = 'crashed' WHERE id = ?", [run]);
+  says("pike", "@zebroid are you there?", d);
+  const got = await left;
+  expect([got.code, got.out]).toEqual([1, ""]);
+  expect(got.err).toContain(`run ${run} is over`);
+  expect((await dz(d, ["wait", "--timeout", "5s"], { as: "zebroid" })).out).toContain("are you there?");
+});
+
 test("push_messages: true and false decide for everyone, the lead or one agent; unset is on for Linux only", async () => {
   const args = async (conf: (extra: string) => string) => {
     const root = (await mk()).root, bin = join(root, "bin");

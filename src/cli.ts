@@ -364,6 +364,9 @@ const COMMANDS: Record<string, Cmd> = {
         ? (c.db.query("SELECT max((SELECT coalesce(max(id), 0) FROM messages WHERE thread_id = ?1 AND author = ?2), (SELECT coalesce(max(last_id), 0) FROM cursors WHERE agent = ?3 AND channel IN (?4, ?5))) AS id").get(thread.thread_id, c.who.name, me, thread.channel, `thread:${thread.thread_id}`) as { id: number }).id
         : 0;
       for (;;) {
+        // A wait can outlive its run, when the harness is killed. What it took then would reach nobody.
+        const run = c.who.run && (c.db.query("SELECT status FROM runs WHERE id = ?").get(c.who.run) as { status: string } | null);
+        if (run && run.status !== "running") fail(`run ${c.who.run} is over, so there is nobody to wait for`);
         let ids: number[], other: { id: number; reason: string }[] = [];
         const why = new Map<number, string>();
         if (thread) ids = (c.db.query("SELECT id FROM messages WHERE thread_id = ? AND id > ? AND author != ? ORDER BY id").all(thread.thread_id, seen, c.who.name) as { id: number }[]).map((r) => r.id);
