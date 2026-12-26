@@ -10,6 +10,7 @@ import { Fail, fail, findDir, paths, registered } from "./dir";
 import { agentConf, appliedFormula, type Formula } from "./formula";
 import memberGuide from "./guide/member.md" with { type: "text" };
 import operatorGuide from "./guide/operator.md" with { type: "text" };
+import { changed } from "./notice";
 import { duration, fmtDuration, fmtTime, parseWhen } from "./time";
 import { fromHuman, overBudget, pushable, setTimer, spentToday, waiting } from "./wakes";
 
@@ -379,7 +380,7 @@ const COMMANDS: Record<string, Cmd> = {
           return emit(msgs, [...fired, ...msgs.map(board.fmtMsg)].join("\n"));
         }
         if (Date.now() - t0 >= limit) return emit([], `Nothing arrived in ${a.f.timeout}. That means no answer yet, not a refusal.`);
-        await new Promise((r) => setTimeout(r, 1000));
+        await changed(c.dir, c.db, Math.min(1000, t0 + limit - Date.now()));
       }
     },
   },
