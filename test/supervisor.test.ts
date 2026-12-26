@@ -9,7 +9,7 @@ import { roster } from "../src/agents";
 import { log, post } from "../src/board";
 import { paths, shq } from "../src/dir";
 import { appliedFormula } from "../src/formula";
-import { down, fireSchedules, liveShell, lockHeld, Supervisor } from "../src/supervisor";
+import { down, fireSchedules, liveShell, lockHeld, Supervisor, supervisorPid } from "../src/supervisor";
 import { spentToday } from "../src/wakes";
 import { cleanup, type Dazzle, done, dz, ECHO, fake, GATE, mk, open, promptOf as prompt, runs, says, sleep, stopSupervisors, until, up } from "./helpers";
 
@@ -200,6 +200,27 @@ serial("a probe reading the lock at the instant a supervisor starts neither bloc
   await sup.exited;
   lock.close();
   expect((await stopping).stopped).toBe(true);
+});
+
+test("asking for the supervisor's pid never fails while it stops and removes the file", async () => {
+  const d = await mk();
+  mkdirSync(paths(d.dir).supervisor, { recursive: true });
+  const lock = new Database(paths(d.dir).lock);
+  lock.exec("BEGIN EXCLUSIVE");
+  // Another process makes and removes the file without a pause, so that it often goes away between any two looks at it.
+  const file = JSON.stringify(paths(d.dir).pid), fs = 'require("node:fs")';
+  const churn = Bun.spawn(["bun", "-e", `const { writeFileSync, rmSync } = ${fs}; for (;;) { writeFileSync(${file}, "123"); rmSync(${file}); }`]);
+  try {
+    await until(() => existsSync(paths(d.dir).pid), "the file to come and go");
+    const seen = new Set<number | null>();
+    await until(() => {
+      for (let i = 0; i < 200; i++) seen.add(supervisorPid(d.dir));
+      return seen.has(null) && seen.has(123);
+    }, "both answers");
+  } finally {
+    churn.kill("SIGKILL");
+    lock.close();
+  }
 });
 
 test("sleep sets the next wake, and a run that lingers after sleep is stopped", async () => {
