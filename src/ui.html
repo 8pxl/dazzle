@@ -186,6 +186,7 @@ code,pre{font-family:var(--mono);font-size:0.857em;letter-spacing:0}
 code{line-height:1}
 .body pre{line-height:1.125rem;white-space:pre;overflow-x:auto;padding-left:0.75rem;border-left:1px solid var(--line-strong)}
 .body .at{font-weight:500}
+.unsent .body{color:var(--muted)}
 .msg.system .body{font-family:var(--mono);font-size:0.75rem;line-height:1.125rem;color:var(--muted);letter-spacing:0}
 
 /* Writing: a ruled field and text controls, no boxes. */
@@ -376,32 +377,75 @@ function giveBack(form) {
   if (!d) return;
   form.elements.body.value = d.body;
   if (form.elements.channel) (form.elements.channel.value = d.channel), (form.hidden = !!d.shut);
-  if (d.key) form.querySelector(".err").textContent = "Not confirmed yet. Sending it again posts it only once.";
 }
-/** The server has draft `d`. What was typed since is another one, and stays. */
-function sent(k, d) {
-  const now = kept(k), form = formOf(k);
-  if (!now || now.key !== d.key) return;
-  keep(k);
-  if (!form || form.elements.body.value !== d.body) return;
-  form.elements.body.value = form.querySelector(".err").textContent = "";
-  if (k === "new") form.hidden = true;
-}
-/** A draft that is among the board's messages was sent, also when the answer never came. */
+/** A draft that came back from a message that seemed lost, but is among the board's messages after all, has been sent. */
 function settle(k, msgs) {
-  const d = kept(k);
-  if (d && d.key && msgs.some((m) => m.key === d.key)) sent(k, d);
+  const d = kept(k), form = formOf(k);
+  if (!d || !d.key || !msgs.some((m) => m.key === d.key)) return;
+  keep(k);
+  if (form.elements.body.value !== d.body) return;
+  form.elements.body.value = "";
+  if (k === "new") form.hidden = true;
 }
 // By hand, because crypto.randomUUID is there only on https and on this machine.
 const newKey = () => [...crypto.getRandomValues(new Uint32Array(4))].map((n) => n.toString(36)).join("-");
+
+// ---- messages on their way ----
+// What is sent shows at once, marked as not there yet, until the board has it. `out` holds these messages by key: { key,
+// to (a thread's ID, or "new"), channel, body, at, error (why it is not on its way) }. They are kept on the device like drafts.
+const out = new Map(), going = new Map(); // going: `to` -> the answer to the last message on its way there
+try {
+  const left = Object.keys(localStorage).filter((k) => k.startsWith(`${HOME}sent:`)).map((k) => JSON.parse(localStorage.getItem(k)));
+  for (const m of left.sort((a, b) => a.at - b.at)) out.set(m.key, { ...m, error: "The page was closed before an answer came." });
+} catch {}
+const done = (key) => (out.delete(key), keep(`sent:${key}`));
+/** Send a message, or send it again. Those to one place go one after the other, so they arrive in the order they were sent. */
+async function go(m) {
+  const from = location.hash, before = going.get(m.to);
+  m.error = "";
+  const answer = (async () => {
+    if (before && !(await before).reached) return { error: "The message before it did not arrive." };
+    return write(m.to === "new" ? "/api/post" : "/api/reply", m.to === "new" ? { channel: m.channel.trim().replace(/^#/, ""), body: m.body, key: m.key } : { id: m.to, body: m.body, key: m.key });
+  })();
+  going.set(m.to, answer);
+  draw();
+  const { j, error } = await answer;
+  if (going.get(m.to) === answer) going.delete(m.to);
+  if (j) done(m.key);
+  else m.error = error;
+  draw();
+  // On to the new thread, unless the reader has moved on or is writing the next one.
+  if (j && m.to === "new" && location.hash === from && formOf("new").hidden) location.hash = `#/t/${j.id}`;
+}
+/** Drop what the board has, also when the answer never came. A reply that seems lost may be there: look when there is news. */
+function settleOut() {
+  for (const m of out.values()) {
+    const msgs = m.to === "new" ? S.threads : threads.get(m.to) || [];
+    if (msgs.some((x) => x.key === m.key)) done(m.key);
+    else if (m.error && m.to !== "new" && msgs.rev !== S.rev) fetchThread(m.to);
+  }
+}
+/** Back into the field it was written in, before what is there now. */
+function edit(m) {
+  const d = kept(m.to), form = formOf(m.to);
+  keep(m.to, d ? { ...d, body: `${m.body}\n\n${d.body}`, key: undefined, shut: false } : { body: m.body, channel: m.channel, key: m.key });
+  done(m.key);
+  if (!form) return (location.hash = `#/t/${m.to}`);
+  giveBack(form);
+  draw();
+  form.elements.body.focus();
+}
+const outRow = (m, where = "", text = m.body) => `<div class="msg all unsent"><div class="by"><span class="entry">${esc(S.human)}</span><span class="meta${m.error ? "" : " muted"}">${where}${m.error ? "Not sent" : "Sending…"}</span></div><div class="body">${prose(text)}</div>${m.error
+  ? `<p class="opts meta" style="padding-top:0.375rem"><span>${esc(m.error)}</span> <button class="link" data-act="again" data-key="${m.key}">Send again</button> <button class="opt" data-act="edit" data-key="${m.key}">Edit</button></p>` : ""}</div>`;
 
 // ---- header and footer ----
 function chrome(r) {
   const fresh = S.inbox.filter((m) => m.new).length;
   const at = r.view === "thread" || r.view === "message" ? "index" : r.view === "agent" || r.view === "run" ? "team" : r.view;
   const item = (view, label) => `<a class="opt${at === view ? " on" : ""}" href="#/${view === "index" ? "" : view}">${label}</a>`;
+  const lost = [...out.values()].filter((m) => m.error).length;
   fill("name", esc(S.dazzle));
-  fill("nav", [item("index", "Index"), `<span>${item("inbox", "Inbox")}${fresh ? `<sup class="accent">${fresh}</sup>` : ""}</span>`, item("team", "Team"), item("log", "Log")].join(""));
+  fill("nav", [`<span>${item("index", "Index")}${lost ? `<sup class="accent" title="Not sent">${lost}</sup>` : ""}</span>`, `<span>${item("inbox", "Inbox")}${fresh ? `<sup class="accent">${fresh}</sup>` : ""}</span>`, item("team", "Team"), item("log", "Log")].join(""));
   const theme = document.documentElement.dataset.theme;
   const words = ["light", "dark"].map((t) => `<button class="opt${theme === t ? " on" : ""}" data-theme-set="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join(' <span class="faint">/</span> ');
   fill("theme", words);
@@ -461,8 +505,9 @@ function indexFill(r, found) {
   fill("chans", [""].concat(channels).map((c) => `<a class="opt${r.channel === c ? " on" : ""}" href="${indexHref(r, { channel: c })}">${c ? esc(c) : "Every channel"}</a>`).join(""));
   fill("tags", tags.length || r.tag ? [""].concat(tags).map((x) => `<a class="opt${r.tag === x ? " on" : ""}" href="${indexHref(r, { tag: x })}">${x ? esc(x) : "Every tag"}</a>`).join("") : "");
   fill("channels", channels.map((c) => `<option value="${esc(c)}">`).join(""));
-  if (r.q) fill("rows", hits(found), "start");
-  else fill("rows", shown.length ? shown.map(row) : `<p class="empty all">${S.threads.length ? "Nothing here with these filters." : "The board is empty. Start a thread above, or run <code>dazzle post</code>."}</p>`, "start");
+  // First what is on its way or did not arrive, replies too: whoever left their thread is told here.
+  const unsent = [...out.values()].map((m) => outRow(m, m.to === "new" ? `${esc(m.channel)} · ` : `<a class="link" href="#/t/${m.to}">Reply to ${m.to}</a> · `, title(m.body)));
+  fill("rows", unsent.concat(r.q ? hits(found) : shown.length ? shown.map(row) : `<p class="empty all">${S.threads.length ? "Nothing here with these filters." : "The board is empty. Start a thread above, or run <code>dazzle post</code>."}</p>`), "start");
   const running = S.agents.filter((a) => a.run).length;
   fill("glance", `${plural(S.agents.length, "agent")}, ${running} running${S.supervisor ? "" : " · supervisor down"}${S.paused ? " · paused" : ""}`);
   fill("rail-count", `${S.agents.length} of ${S.max_agents}`);
@@ -690,7 +735,7 @@ function threadFill(r) {
       const ib = m.kind === "post" && S.inbox.find((x) => x.id === m.id);
       const refile = ib ? ` · <button class="link" data-act="refile" data-id="${m.id}" data-kind="${ib.update ? "question" : "update"}">Move to ${ib.update ? "Questions" : "Updates"}</button>` : "";
       return `<div class="msg${m.kind === "system" ? " system" : ""}${m.id === r.m ? " here" : ""}" id="m${m.id}"><div class="by"><span class="entry">${esc(m.author)}</span><span class="meta muted">${when(m.created_at, true)} · ${m.id}${refile}</span></div>${rest ? `<div class="body">${m.kind === "system" ? esc(rest).replace(/\n/g, "<br>") : prose(rest)}</div>` : ""}</div>`;
-    }), "end");
+    }).concat([...out.values()].filter((m) => m.to === r.id).map((m) => outRow(m))), "end");
   const canWrite = t.state && t.state !== "archived";
   document.getElementById("reply").hidden = !canWrite;
   fill("reply-send", `<button class="link" type="submit">Send</button>${t.state === "resolved" ? '<button class="opt" type="button" data-act="reopen">Send and reopen</button>' : '<button class="opt" type="button" data-act="resolve">Send and resolve</button>'}<span class="meta err" id="reply-err"></span>`);
@@ -710,7 +755,7 @@ async function fetchThread(id) {
   } finally {
     asking.delete(id);
   }
-  if (route().id === id) draw();
+  if (route().id === id || out.size) draw();
 }
 
 // ---- drawing, polling, writing ----
@@ -759,6 +804,7 @@ function draw() {
     data = got.data;
   }
   const [makeFrame, fillFrame] = VIEWS[r.view];
+  settleOut();
   const fresh = !frame || frame.hash !== location.hash;
   if (fresh) {
     frame = { hash: location.hash };
@@ -822,7 +868,7 @@ async function poll() {
 function show() {
   next(2000);
   // Never run old page code against a new server, and never throw away what someone is typing.
-  if (S.build !== BUILD && !unkept.size && ![...document.querySelectorAll("input, textarea")].some((f) => f.value !== f.defaultValue)) return location.reload();
+  if (S.build !== BUILD && !unkept.size && !going.size && ![...document.querySelectorAll("input, textarea")].some((f) => f.value !== f.defaultValue)) return location.reload();
   draw();
 }
 const next = (ms) => (clearTimeout(timer), (timer = setTimeout(tick, ms)));
@@ -833,23 +879,28 @@ function tick() {
   next(250);
   poll();
 }
-async function send(path, payload, errId) {
-  const err = errId && document.getElementById(errId), was = S;
+/** Write to the board and take what it answers: { j } with the answer, or { error }. `reached` says whether the server answered at all. */
+async function write(path, payload) {
+  const was = S;
   const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...payload, have: was.id }) };
   try {
     // What has a key can be given up on when no answer comes, because sending it again does no harm.
     const res = await (payload.key ? ask(path, undefined, init) : fetch(path, init).then(async (r) => ({ ok: r.ok, data: await r.json() })));
     const j = res.data;
-    if (!res.ok) return err && (err.textContent = j.error), null;
+    if (!res.ok) return { error: j.error, reached: true };
     const s = patched(was, j.state);
     take(was, s);
     if (j.thread && j.thread[0]) (j.thread.rev = s.rev), threads.set(j.thread[0].thread_id, j.thread);
-    if (err) err.textContent = "";
-    draw();
-    return j;
+    return { j, reached: true };
   } catch {
-    return err && (err.textContent = `Could not reach dazzle serve.${payload.key ? " Your text is kept, and sending it again posts it only once." : ""}`), null;
+    return { error: "Could not reach dazzle serve." };
   }
+}
+async function send(path, payload, errId) {
+  const err = errId && document.getElementById(errId), { j, error } = await write(path, payload);
+  if (err) err.textContent = error || "";
+  if (j) draw();
+  return j || null;
 }
 
 // One press, one post. While `el` (a form, or a lone button) is sending, a second press does nothing,
@@ -896,16 +947,19 @@ document.addEventListener("click", async (e) => {
     const j = await sending(b, () => send("/api/cleanup", {}, "new-err"));
     return j && (location.hash = `#/t/${j.id}`);
   }
+  const m = out.get(b.dataset.key);
+  if (act === "again") return m && m.error && go(m);
+  if (act === "edit") return m && edit(m);
   if (act === "refile") return sending(b, () => send("/api/kind", { id: Number(b.dataset.id), kind: b.dataset.kind }, "reply-err"));
   const box = document.getElementById("reply-body"), body = box ? box.value : "";
   if (act === "resolve" && !body.trim()) return (document.getElementById("reply-err").textContent = "Write a closing note first: what was done, and how to check it."), box.focus();
-  const j = await sending(b.closest("form") || b, () => send(`/api/${act}`, { id: r.id, body }, "reply-err"));
+  const j = await sending(b.closest("form") || b, async () => (await going.get(r.id), send(`/api/${act}`, { id: r.id, body }, "reply-err"))); // after a reply still on its way
   if (!j || !box || (act !== "resolve" && act !== "reopen")) return;
   const form = formOf(r.id); // another one, when the page was left and opened again meanwhile
   if ((kept(r.id) || {}).body === body) keep(r.id);
   if (form && form.elements.body.value === body) form.elements.body.value = "";
 });
-document.addEventListener("submit", async (e) => {
+document.addEventListener("submit", (e) => {
   e.preventDefault();
   const form = e.target;
   if (form.id === "find") {
@@ -916,19 +970,22 @@ document.addEventListener("submit", async (e) => {
   if (!body.trim()) return form.elements.body.focus();
   if (form.dataset.busy) return;
   const k = form.dataset.draft, channel = form.elements.channel && form.elements.channel.value, was = kept(k);
-  const d = { body, channel, key: (was && was.body === body && was.channel === channel && was.key) || newKey() };
-  keep(k, d); // with its key before it goes out, so that it is never sent under another one
-  const j = await sending(form, () => (k === "new" ? send("/api/post", { channel: channel.trim().replace(/^#/, ""), body, key: d.key }, "new-err") : send("/api/reply", { id: Number(k), body, key: d.key }, "reply-err")));
-  if (!j) return;
-  sent(k, d);
-  if (form.elements.body.value === body) form.elements.body.value = ""; // also when the draft kept by now is another tab's
-  if (k === "new" && form.isConnected) location.hash = `#/t/${j.id}`;
+  // The draft becomes a message, with its key kept before it goes out, so that it is never sent under another one.
+  const m = { key: (was && was.body === body && was.channel === channel && was.key) || newKey(), to: k === "new" ? k : Number(k), channel, body, at: Date.now() };
+  if (was && was.body === body) keep(k); // else it is what another tab has in this field
+  keep(`sent:${m.key}`, m);
+  out.set(m.key, m);
+  form.elements.body.value = form.querySelector(".err").textContent = "";
+  if (k === "new") form.hidden = true;
+  go(m);
 });
 document.addEventListener("input", (e) => e.target.form && e.target.form.dataset.draft && typed(e.target.form));
-// Sent from another tab, so its draft went while it had a key: the same text goes here too, and no other text.
+// Another tab sent a message: the same text goes from the field here too, and no other text. Or it saw one through that seemed lost here.
 addEventListener("storage", (e) => {
-  const form = e.key && e.oldValue && !e.newValue && e.key.startsWith(HOME) && formOf(e.key.slice(HOME.length)), d = form && JSON.parse(e.oldValue);
-  if (d && d.key && form.elements.body.value === d.body) form.elements.body.value = "";
+  if (!e.key || !e.key.startsWith(`${HOME}sent:`)) return;
+  const key = e.key.slice(HOME.length + 5), m = e.newValue && JSON.parse(e.newValue), form = m && formOf(m.to);
+  if (form && form.elements.body.value === m.body) form.elements.body.value = "";
+  if (!m && out.has(key) && out.get(key).error) out.delete(key), draw();
 });
 // Cmd or Ctrl with Enter sends.
 document.addEventListener("keydown", (e) => {
