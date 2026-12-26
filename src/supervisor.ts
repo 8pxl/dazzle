@@ -114,7 +114,7 @@ export const supervisorPid = (dir: string): number | null => (lockHeld(dir) && e
 /** Schedule wakes due between two moments. A schedule that fired many times while we were down fires once. */
 export function fireSchedules(db: Database, f: Formula, from: Date, to: Date): void {
   for (const a of db.query("SELECT * FROM agents WHERE status = 'active'").all() as Agent[]) {
-    const due = agentConf(f, a).schedule.some((expr) => nextFire(expr, from) <= to);
+    const due = agentConf(f, a).schedule.some((expr) => (nextFire(expr, from) ?? Infinity) <= to);
     if (due && !db.query("SELECT 1 FROM wakes WHERE agent = ? AND reason = 'schedule' AND status = 'pending'").get(a.name)) enqueue(db, a.name, "schedule");
   }
 }
