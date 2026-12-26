@@ -38,6 +38,9 @@ function revision(db: Database, dir: string): string {
   ].join("|");
 }
 
+/** What a list shows of a message: its first line that isn't blank. */
+const line = (body: string) => body.split("\n").find((l) => l.trim()) ?? "";
+
 let last = Date.now() * 1000; // the newest state's id; later states have higher ones, also after a restart
 function state(db: Database, dir: string, rev = revision(db, dir)) {
   const f = appliedFormula(db);
@@ -56,11 +59,14 @@ function state(db: Database, dir: string, rev = revision(db, dir)) {
     goal: getMeta(db, "goal"),
     rules: f.rules,
     agents: team(db, dir),
-    threads: board.read(db, human, { state: "any", all: true, limit: 500 }).msgs,
-    inbox: board.inbox(db, false, 200),
-    log: board.read(db, human, { channel: "log", limit: 200 }).msgs,
+    // Only what the lists show: a thread's page asks for its messages, and the log's page for the log.
+    threads: board.read(db, human, { state: "any", all: true, limit: 500 }).msgs.map(({ id, channel, body, state, claimed_by, tags, replies, last_id, last_at }) => ({ id, channel, body: line(body), state, claimed_by, tags, replies, last_id, last_at })),
+    inbox: board.inbox(db, false, 200).map((m) => ({ ...m, body: line(m.body) })),
   };
 }
+
+/** The log's last 200 entries, those after `after` only: entries never change, so a page keeps the ones it has. */
+const logAfter = (db: Database, after: number) => board.read(db, { name: "", human: true }, { channel: "log", limit: 200 }).msgs.filter((m) => m.id > after);
 
 const thread = (db: Database, id: number) => board.read(db, { name: "", human: true }, { thread: id, limit: 5000 }).msgs;
 
@@ -170,9 +176,15 @@ function sum(text: string): number {
   return h;
 }
 
+/** Text, gzipped for a client that takes it: the one encoding browsers also take over plain http. Under 1 KB there is nothing to gain. */
+function answer(req: Request, text: string, type: string, status = 200) {
+  const headers: Record<string, string> = { "content-type": type, "cache-control": "no-store", vary: "accept-encoding" };
+  if (text.length < 1000 || !/\bgzip\b(?!\s*;\s*q=0(\.0*)?\s*(,|$))/i.test(req.headers.get("accept-encoding") ?? "")) return new Response(text, { status, headers });
+  return new Response(Bun.gzipSync(text), { status, headers: { ...headers, "content-encoding": "gzip" } });
+}
+
 export function serve(dir: string, o: { port: number; host: string }) {
   const db = openDb(paths(dir).db);
-  const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
   const sent = new Map<number, Print>(); // the last 20 states sent, by id: enough for every open tab
   /** The state now: only what changed for a page that says it has state `have`, if that one is remembered. */
   const news = (have = 0, rev?: string) => {
@@ -186,6 +198,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
     port: o.port,
     async fetch(req) {
       const url = new URL(req.url);
+      const json = (data: unknown, status = 200) => answer(req, JSON.stringify(data), "application/json", status);
       // Bound to this machine only, a request must also be addressed to this machine: that stops
       // another site from reaching the page through a hostname that resolves here.
       if (LOCAL.has(o.host) && !LOCAL.has(url.hostname)) return new Response("not found", { status: 404 });
@@ -194,7 +207,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
           if (url.pathname === "/") {
             // The first paint already has the board in it, so nothing loads in or shifts.
             const boot = JSON.stringify(news()).replace(/</g, "\\u003c");
-            return new Response(ui.replace("/*STATE*/null", () => boot), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+            return answer(req, ui.replace("/*STATE*/null", () => boot), "text/html; charset=utf-8");
           }
           const font = FONTS[url.pathname];
           if (font) return new Response(Bun.file(font), { headers: { "content-type": "font/woff2", "cache-control": "public, max-age=31536000, immutable" } });
@@ -204,6 +217,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
           }
           const m = url.pathname.match(/^\/api\/thread\/(\d+)$/);
           if (m) return json(thread(db, Number(m[1])));
+          if (url.pathname === "/api/log") return json(logAfter(db, Number(url.searchParams.get("after"))));
           if (url.pathname === "/api/search") return json(search(db, url.searchParams));
           const who = url.pathname.match(/^\/api\/agent\/([a-z][a-z0-9_-]*)$/);
           if (who) return json(agent(db, dir, who[1]!));

@@ -78,6 +78,43 @@ test("state lists threads in every state, and answers 204 until the board or the
   expect(((await tagged.json()) as any).threads.find((t: any) => t.id === held).tags).toEqual(["web-app"]);
 });
 
+test("lists get one line of each message, and the log only when asked, from the entry the page has", async () => {
+  const { d, url, state } = await open();
+  says("pike", "# A heading\n\nThe rest.", d);
+  says("pike", "\n  \nOne line", d);
+  board.post(d.db, { name: "pike", human: false }, { kind: "question", body: "Which one?\nA or B." });
+  const s = await state();
+  expect(s.threads.map((t: any) => t.body)).toEqual(["# A heading", "One line", "Which one?"]);
+  expect(s.inbox.map((m: any) => m.body)).toEqual(["Which one?"]);
+  expect(s.log).toBeUndefined();
+
+  const log = async (after: number) => (await (await fetch(`${url}/api/log?after=${after}`)).json()) as any[];
+  for (let i = 0; i < 250; i++) board.log(d.db, `entry ${i}`);
+  const all = await log(0);
+  expect([all.length, all.at(-1).body]).toEqual([200, "entry 249"]);
+  board.log(d.db, "one more");
+  expect((await log(all.at(-1).id)).map((m) => m.body)).toEqual(["one more"]);
+});
+
+test("answers are gzipped only for a client that takes gzip, and hold the same", async () => {
+  const { d, url } = await open();
+  for (let i = 0; i < 20; i++) says("pike", `thread ${i}`, d);
+  // Bun's fetch would undo the gzip itself.
+  const get = async (path: string, accept: string) => {
+    const res = await fetch(url + path, { headers: { "accept-encoding": accept }, decompress: false } as RequestInit);
+    return { encoding: res.headers.get("content-encoding"), vary: res.headers.get("vary"), bytes: new Uint8Array(await res.arrayBuffer()) };
+  };
+  const text = (b: Uint8Array) => new TextDecoder().decode(b).replace(/"id":\d{10,},/, ""); // each state has its own id
+  for (const path of ["/", "/api/state"]) {
+    const plain = await get(path, "identity"), zipped = await get(path, "gzip, deflate");
+    expect([plain.encoding, zipped.encoding, plain.vary, zipped.vary]).toEqual([null, "gzip", "accept-encoding", "accept-encoding"]);
+    expect(text(Bun.gunzipSync(zipped.bytes))).toBe(text(plain.bytes));
+    expect((await get(path, "br, gzip;q=0")).encoding).toBeNull();
+  }
+  expect((await get("/api/thread/1", "gzip")).encoding).toBeNull(); // too small to gain
+  expect((await get("/fonts/aspekta.woff2", "gzip")).encoding).toBeNull(); // compressed already
+});
+
 test("a page that only takes what changed has what a full download gives, also after a restart", async () => {
   const { d, url, state } = await open();
   const again = serve(d.dir, { port: 0, host: "127.0.0.1" }); // the same board after a restart: it remembers no page
@@ -107,7 +144,7 @@ test("a page that only takes what changed has what a full download gives, also a
     () => board.post(d.db, pike, { kind: "question", body: "Which one?" }),
     () => board.resolve(d.db, pike, second, "done"),
     () => board.archive(d.db, pike, first),
-    d.db.transaction(() => { for (let i = 0; i < 250; i++) board.log(d.db, `entry ${i}`); }), // more than the log shows, so old rows fall off
+    d.db.transaction(() => { for (let i = 0; i < 250; i++) board.post(d.db, pike, { kind: "update", body: `update ${i}` }); }), // more than the inbox shows, so old rows fall off
   ];
   for (const step of steps) {
     step();
