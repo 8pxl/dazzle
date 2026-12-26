@@ -376,6 +376,11 @@ test("an agent's page: what it is, what woke its run, the newest output, what it
   const team = (await state()).agents;
   expect(team.find((a: any) => a.name === "quagga")).toMatchObject({ kind: "lead", about: "Just one line without a full stop" });
   expect(team.find((a: any) => a.name === "pike")).toMatchObject({ kind: "member", about: "You are a builder on a software team. You write the code.", run: live, model: expect.any(String) });
+  // A full stop inside a word ends no sentence, and a second sentence without an end is left out.
+  for (const [text, about] of [["Runs v1.2, e.g. as a daemon. Then stops.", "Runs v1.2, e.g. as a daemon."], ["One. A second without an end", "One."]] as const) {
+    writeFileSync(paths(d.dir).persona("quagga"), text);
+    expect((await state()).agents.find((a: any) => a.name === "quagga").about).toBe(about);
+  }
 
   const a = await get("/api/agent/pike");
   expect(a.woke).toEqual([{ reason: "mention", msg: expect.objectContaining({ id: ask.id, body: "@pike look at this" }) }]);

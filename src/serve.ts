@@ -76,7 +76,8 @@ const thread = (db: Database, id: number) => board.read(db, { name: "", human: t
 function about(persona: string): string {
   const first = persona.split(/\n\s*\n/).find((p) => p.trim() && !p.trim().startsWith("#")) ?? "";
   const text = first.replace(/\s+/g, " ").trim();
-  return (text.match(/[^.!?]+[.!?]+(?=\s|$)/g) ?? [text]).slice(0, 2).join("").trim();
+  // Anchored and read once: a search for each sentence starts again at every character of a list without a full stop.
+  return text.match(/^.*?[.!?](?=\s|$)(?:.*?[.!?](?=\s|$))?/)?.[0] ?? text;
 }
 
 /** The roster, with what each agent is (lead, or its persona's name, such as builder), what that role is for, and its model. */
