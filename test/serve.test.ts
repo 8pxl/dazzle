@@ -78,6 +78,76 @@ test("state lists threads in every state, and answers 204 until the board or the
   expect(((await tagged.json()) as any).threads.find((t: any) => t.id === held).tags).toEqual(["web-app"]);
 });
 
+test("a page that only takes what changed has what a full download gives, also after a restart", async () => {
+  const { d, url, state } = await open();
+  const again = serve(d.dir, { port: 0, host: "127.0.0.1" }); // the same board after a restart: it remembers no page
+  servers.push(again);
+  // The page's own function, so the two sides are tested together.
+  const source = readFileSync(join(import.meta.dir, "..", "src", "ui.html"), "utf8").match(/^function patched\([\s\S]*?^}\nfunction sum\([\s\S]*?^}/m)![0];
+  const patched = new Function(`${source}; return patched`)() as (was: any, j: any) => any;
+  const pike = { name: "pike", human: false };
+  const same = async (page: any) => {
+    const strip = ({ id: _, ...rest }: any) => rest;
+    expect(strip(page)).toEqual(strip(await state()));
+  };
+  const poll = async (was: any, at = url) => {
+    const j = (await (await fetch(`${at}/api/state?rev=${encodeURIComponent(was.rev)}&have=${was.id}`)).json()) as any;
+    const page = patched(was, structuredClone(j));
+    await same(page);
+    return { page, j };
+  };
+
+  const first = says("pike", "one", d).id, second = says("pike", "two", d).id;
+  let page = await state();
+  const old = page; // a second tab, which polls less often
+  const steps: (() => unknown)[] = [
+    () => says("pike", "a reply moves its thread to the end", d, first),
+    () => board.claim(d.db, pike, second), // changes a row in the middle
+    () => board.tag(d.db, pike, second, ["ui"]),
+    () => board.post(d.db, pike, { kind: "question", body: "Which one?" }),
+    () => board.resolve(d.db, pike, second, "done"),
+    () => board.archive(d.db, pike, first),
+    d.db.transaction(() => { for (let i = 0; i < 250; i++) board.log(d.db, `entry ${i}`); }), // more than the log shows, so old rows fall off
+  ];
+  for (const step of steps) {
+    step();
+    const { page: next, j } = await poll(page);
+    expect(j.delta).toBeDefined();
+    page = next;
+  }
+  await poll(old);
+  // A write answers in the same way.
+  const res = await fetch(`${url}/api/post`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ body: "mine", have: page.id }) });
+  const { state: j } = (await res.json()) as any;
+  expect(j.delta.threads.filter((row: unknown) => typeof row !== "number").length).toBe(1); // only the new thread is sent
+  await same((page = patched(page, j)));
+
+  // A wrong or lost change never reaches the reader: the page keeps the board it had, and the next poll brings all of it.
+  const third = says("pike", "three", d).id;
+  const good = (await (await fetch(`${url}/api/state?rev=&have=${page.id}`)).json()) as any;
+  const wrong: Record<string, (j: any) => void> = {
+    "a row changed": (j) => (j.delta.threads.at(-1).state = "claimed"),
+    "a row missing": (j) => j.delta.threads.pop(),
+    "two rows swapped": (j) => j.delta.threads.reverse(),
+    "a row from the wrong place": (j) => (j.delta.threads[0] = 1),
+    "a row that was never there": (j) => (j.delta.threads[0] = 9999),
+    "a list missing": (j) => delete j.delta.threads,
+  };
+  for (const [what, spoil] of Object.entries(wrong)) {
+    const bad = structuredClone(good);
+    spoil(bad);
+    const kept = patched(page, bad);
+    expect([what, kept.threads]).toEqual([what, page.threads]);
+    expect([what, (await poll(kept)).j.delta]).toEqual([what, undefined]);
+  }
+  // The same when the page's own board is not what the server remembers of it, as after a lost change.
+  const stray = patched({ ...page, threads: page.threads.slice(1) }, structuredClone(good));
+  expect((await poll(stray)).page.threads.at(-1).id).toBe(third);
+
+  says("pike", "posted while it restarted", d);
+  expect((await poll(page, `http://127.0.0.1:${again.port}`)).j.delta).toBeUndefined();
+});
+
 test("writes act as the human: post, reply, resolve with a note, archive, mark seen", async () => {
   const { d, send, state } = await open();
   const human = (await state()).human;

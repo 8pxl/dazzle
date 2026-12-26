@@ -38,10 +38,12 @@ function revision(db: Database, dir: string): string {
   ].join("|");
 }
 
+let last = Date.now() * 1000; // the newest state's id; later states have higher ones, also after a restart
 function state(db: Database, dir: string, rev = revision(db, dir)) {
   const f = appliedFormula(db);
   const human: board.Who = { name: f.human, human: true };
   return {
+    id: ++last,
     rev,
     build: BUILD,
     dazzle: f.name,
@@ -141,9 +143,43 @@ function search(db: Database, q: URLSearchParams) {
   return board.search(db, { name: appliedFormula(db).human, human: true }, q.get("q") ?? "", f, ["\u0001", "\u0002"]);
 }
 
+type State = ReturnType<typeof state>;
+/** What is remembered of a state a page was sent: a hash of each part, and of each row of a list. */
+type Print = Record<string, unknown>;
+const hash = (v: unknown) => Bun.hash(JSON.stringify(v));
+const print = (s: State): Print => Object.fromEntries(Object.entries(s).map(([k, v]) => [k, Array.isArray(v) ? v.map(hash) : hash(v)]));
+
+/**
+ * What changed in state `s`, printed as `now`, for a page that has the state printed as `was`. In a
+ * list, a row the page already has is given as its place in the old list, so the page ends up with
+ * the same rows in the same order.
+ */
+function delta(s: State, now: Print, was: Print) {
+  const d: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(s)) {
+    if (Bun.deepEquals(now[k], was[k])) continue;
+    const at = new Map(Array.isArray(v) ? (was[k] as unknown[]).map((h, i) => [h, i]) : []);
+    d[k] = Array.isArray(v) ? v.map((row, i) => at.get((now[k] as unknown[])[i]) ?? row) : v;
+  }
+  return { delta: d, sum: sum(JSON.stringify(s)) };
+}
+/** The page works this out from what it put together, and asks for the whole state if it differs. The same function is in ui.html. */
+function sum(text: string): number {
+  let h = 0;
+  for (let i = 0; i < text.length; i++) h = (Math.imul(h, 31) + text.charCodeAt(i)) | 0;
+  return h;
+}
+
 export function serve(dir: string, o: { port: number; host: string }) {
   const db = openDb(paths(dir).db);
   const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+  const sent = new Map<number, Print>(); // the last 20 states sent, by id: enough for every open tab
+  /** The state now: only what changed for a page that says it has state `have`, if that one is remembered. */
+  const news = (have = 0, rev?: string) => {
+    const s = state(db, dir, rev), now = print(s), was = sent.get(have);
+    if (sent.set(s.id, now).size > 20) sent.delete(sent.keys().next().value!);
+    return was ? delta(s, now, was) : s;
+  };
 
   return Bun.serve({
     hostname: o.host,
@@ -157,14 +193,14 @@ export function serve(dir: string, o: { port: number; host: string }) {
         if (req.method === "GET") {
           if (url.pathname === "/") {
             // The first paint already has the board in it, so nothing loads in or shifts.
-            const boot = JSON.stringify(state(db, dir)).replace(/</g, "\\u003c");
+            const boot = JSON.stringify(news()).replace(/</g, "\\u003c");
             return new Response(ui.replace("/*STATE*/null", () => boot), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
           }
           const font = FONTS[url.pathname];
           if (font) return new Response(Bun.file(font), { headers: { "content-type": "font/woff2", "cache-control": "public, max-age=31536000, immutable" } });
           if (url.pathname === "/api/state") {
             const rev = revision(db, dir);
-            return rev === url.searchParams.get("rev") ? new Response(null, { status: 204 }) : json(state(db, dir, rev));
+            return rev === url.searchParams.get("rev") ? new Response(null, { status: 204 }) : json(news(Number(url.searchParams.get("have")), rev));
           }
           const m = url.pathname.match(/^\/api\/thread\/(\d+)$/);
           if (m) return json(thread(db, Number(m[1])));
@@ -180,7 +216,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
         // Writes act as the human. Requiring JSON from our own origin keeps other sites' forms out.
         const origin = req.headers.get("origin");
         if (!req.headers.get("content-type")?.startsWith("application/json") || (origin && new URL(origin).host !== url.host)) return json({ error: "writes must come from this page" }, 403);
-        const b = (await req.json()) as { channel?: string; body?: string; id?: number; note?: string; ids?: number[]; kind?: board.Kind };
+        const b = (await req.json()) as { channel?: string; body?: string; id?: number; note?: string; ids?: number[]; kind?: board.Kind; have?: number };
         const human: board.Who = { name: appliedFormula(db).human, human: true };
         const id = () => b.id as number; // getMsg refuses anything that is not a message ID
         const act: Record<string, () => unknown> = {
@@ -198,7 +234,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
         if (!run) return new Response("not found", { status: 404 });
         const result = run() as board.Msg | undefined;
         // Answer with the new state, and the thread just touched, so the page updates at once.
-        return json({ state: state(db, dir), id: result?.id, thread: result ? thread(db, result.id) : undefined });
+        return json({ state: news(b.have), id: result?.id, thread: result ? thread(db, result.id) : undefined });
       } catch (e) {
         if (e instanceof Fail) return json({ error: e.message }, 400);
         console.error(e);
