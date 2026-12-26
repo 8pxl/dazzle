@@ -4,7 +4,7 @@ import { parseWhen } from "../src/time";
 
 const at = (s: string) => new Date(s); // local time, like cron
 const next = (expr: string, after: string) => {
-  const d = nextFire(expr, at(after));
+  const d = nextFire(expr, at(after))!;
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
@@ -24,7 +24,7 @@ test("cron: next fire", () => {
 
 test("cron: bad expressions are rejected with the expression named", () => {
   for (const bad of ["* * * *", "60 * * * *", "* 24 * * *", "a * * * *", "5-1 * * * *", "*/0 * * * *"]) expect(() => nextFire(bad, new Date())).toThrow(/cron/);
-  expect(() => nextFire("0 0 31 2 *", new Date())).toThrow(/never fires/);
+  expect(nextFire("0 0 31 2 *", new Date())).toBeNull();
 });
 
 test("clock times are local and roll forward", () => {

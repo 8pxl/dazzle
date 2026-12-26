@@ -21,7 +21,7 @@ function field(spec: string, [lo, hi]: [number, number], expr: string): Set<numb
   return out;
 }
 
-export function parseCron(expr: string): Cron {
+function parseCron(expr: string): Cron {
   const f = expr.trim().split(/\s+/);
   if (f.length !== 5) fail(`bad cron expression "${expr}": expected 5 fields (minute hour day month weekday)`);
   const [min, hour, dom, month, dow] = f.map((s, i) => field(s, RANGES[i]!, expr)) as [Set<number>, Set<number>, Set<number>, Set<number>, Set<number>];
@@ -29,8 +29,8 @@ export function parseCron(expr: string): Cron {
   return { min, hour, dom, month, dow, domAny: f[2] === "*", dowAny: f[4] === "*" };
 }
 
-/** The first matching minute strictly after `after`. */
-export function nextFire(expr: string, after: Date): Date {
+/** The first matching minute strictly after `after`, or null for a date that never comes, such as 31 February. */
+export function nextFire(expr: string, after: Date): Date | null {
   const c = parseCron(expr);
   const d = new Date(after.getFullYear(), after.getMonth(), after.getDate(), after.getHours(), after.getMinutes() + 1);
   // If both day fields are restricted, either may match (the classic cron rule).
@@ -45,5 +45,5 @@ export function nextFire(expr: string, after: Date): Date {
     else if (!c.min.has(d.getMinutes())) d.setMinutes(d.getMinutes() + 1);
     else return d;
   }
-  return fail(`cron expression "${expr}" never fires`);
+  return null;
 }
