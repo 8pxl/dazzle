@@ -275,6 +275,18 @@ export type Filter = {
   limit?: number;
 };
 
+/** SQL for whether message `id` in `channel` is past an agent's read position there. Takes the agent's key. */
+const unread = (id: string, channel: string) => `${id} > coalesce((SELECT last_id FROM cursors c WHERE c.agent = ? AND c.channel = ${channel}), 0)`;
+/**
+ * SQL for the oldest message an agent hasn't read, in any channel but log. Each channel is looked at from the
+ * read position on, and channels are found one from the other, all in the index: what was read long ago costs
+ * nothing. Takes the agent's key and name.
+ */
+const firstUnread = (archived: boolean) => `(WITH RECURSIVE ch(name) AS (SELECT min(channel) FROM messages
+    UNION ALL SELECT (SELECT min(channel) FROM messages WHERE channel > name) FROM ch WHERE name IS NOT NULL)
+  SELECT min((SELECT u.id FROM messages u CROSS JOIN messages t ON t.id = u.thread_id WHERE u.channel = ch.name AND ${unread("u.id", "ch.name")}
+    AND u.author != ?${archived ? "" : " AND t.state IS NOT 'archived'"} ORDER BY u.id LIMIT 1)) FROM ch WHERE name != 'log')`;
+
 /** The conditions a filter puts on `m`, a message, and `r`, the first message of its thread. */
 function conditions(db: Database, who: Who, f: Filter, searching: boolean): { where: string[]; args: (string | number)[] } {
   const where: string[] = [], args: (string | number)[] = [];
@@ -284,7 +296,9 @@ function conditions(db: Database, who: Who, f: Filter, searching: boolean): { wh
   else if (f.thread === undefined && !searching) and(`${at}.channel != 'log'`);
   if (f.thread !== undefined) and("m.thread_id = ?", getMsg(db, f.thread).thread_id);
   else if (!f.all && f.state !== "archived") and("r.state IS NOT 'archived'");
-  if (f.unread) and("m.author != ? AND m.id > coalesce((SELECT last_id FROM cursors c WHERE c.agent = ? AND c.channel = m.channel), 0)", who.name, key(who));
+  if (f.unread) and(`m.author != ? AND ${unread("m.id", "m.channel")}`, who.name, key(who));
+  // In every channel at once no index leads to unread messages, so start at the first one instead of the board's first.
+  if (f.unread && !f.channel && f.thread === undefined && !f.state && !searching) and(`m.id >= ${firstUnread(!!f.all)}`, key(who), who.name);
   if (f.from) and("m.author = ?", f.from.replace(/^@/, "").toLowerCase());
   if (f.tag) and("EXISTS (SELECT 1 FROM tags t WHERE t.thread_id = m.thread_id AND t.tag = ?)", cleanTag(f.tag));
   if (f.since) and("m.created_at >= ?", f.since);

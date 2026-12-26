@@ -82,6 +82,8 @@ const MIGRATIONS = [
    CREATE INDEX runs_running ON runs(status, agent) WHERE status = 'running';
    DROP INDEX runs_agent;
    CREATE INDEX runs_agent ON runs(agent, id, usd)`,
+  // Today's spend, asked for at every tick and every change of the page, without reading every run.
+  `CREATE INDEX runs_started ON runs(started_at, usd)`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
