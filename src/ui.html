@@ -347,6 +347,54 @@ function patchRows(el, was, rows) {
   return true;
 }
 
+// ---- drafts ----
+// What the person typed stays on this device until the server has it: a draft for each thread and one for a new
+// thread. Where the browser keeps nothing, because storage is forbidden or full, it lasts as long as the page.
+const HOME = `dazzle:${S.dazzle}:`; // another dazzle may be served at this address tomorrow
+const unkept = new Map();
+function keep(k, v) {
+  k = HOME + k;
+  unkept.delete(k);
+  try {
+    v ? localStorage.setItem(k, JSON.stringify(v)) : localStorage.removeItem(k);
+  } catch {
+    if (v) unkept.set(k, v);
+  }
+}
+function kept(k) {
+  if (unkept.has(HOME + k)) return unkept.get(HOME + k);
+  try { return JSON.parse(localStorage.getItem(HOME + k)); } catch { return null; }
+}
+const formOf = (k) => main.querySelector(`[data-draft="${k}"]`);
+/** Text that changed is another message, so the key of the last attempt goes. */
+function typed(form) {
+  const { body, channel } = form.elements;
+  keep(form.dataset.draft, body.value.trim() ? { body: body.value, channel: channel && channel.value } : null);
+}
+function giveBack(form) {
+  const d = kept(form.dataset.draft);
+  if (!d) return;
+  form.elements.body.value = d.body;
+  if (form.elements.channel) (form.elements.channel.value = d.channel), (form.hidden = !!d.shut);
+  if (d.key) form.querySelector(".err").textContent = "Not confirmed yet. Sending it again posts it only once.";
+}
+/** The server has draft `d`. What was typed since is another one, and stays. */
+function sent(k, d) {
+  const now = kept(k), form = formOf(k);
+  if (!now || now.key !== d.key) return;
+  keep(k);
+  if (!form || form.elements.body.value !== d.body) return;
+  form.elements.body.value = form.querySelector(".err").textContent = "";
+  if (k === "new") form.hidden = true;
+}
+/** A draft that is among the board's messages was sent, also when the answer never came. */
+function settle(k, msgs) {
+  const d = kept(k);
+  if (d && d.key && msgs.some((m) => m.key === d.key)) sent(k, d);
+}
+// By hand, because crypto.randomUUID is there only on https and on this machine.
+const newKey = () => [...crypto.getRandomValues(new Uint32Array(4))].map((n) => n.toString(36)).join("-");
+
 // ---- header and footer ----
 function chrome(r) {
   const fresh = S.inbox.filter((m) => m.new).length;
@@ -387,7 +435,7 @@ function indexFrame(r) {
   return `<div class="grid">
     <section class="main all sub">
       <div class="head all sub"><h1 class="heading">${r.q ? "Search" : "Threads"}</h1><div class="aside"><button class="link" data-act="new">New thread</button> <button class="opt" data-act="cleanup">Start a clean-up</button></div></div>
-      <form class="new compose" id="new" hidden>
+      <form class="new compose" id="new" data-draft="new" hidden>
         <label class="meta" for="new-channel">Channel</label>
         <input id="new-channel" name="channel" value="${esc(r.channel || "general")}" list="channels" autocomplete="off" autocapitalize="none" spellcheck="false">
         <datalist id="channels"></datalist>
@@ -609,13 +657,13 @@ function logFill() {
 }
 
 // ---- thread ----
-function threadFrame() {
+function threadFrame(r) {
   return `<article class="grid">
     <div class="margin"><a class="back meta link" href="#/">Index</a><div class="num display" id="num"></div><dl class="facts meta" id="facts"></dl><div class="acts meta opts" id="acts"></div></div>
     <div class="convo">
       <h1 class="heading" id="title"></h1>
       <div id="msgs"></div>
-      <form class="compose" id="reply">
+      <form class="compose" id="reply" data-draft="${r.id}">
         <label class="meta" for="reply-body">Reply as ${esc(S.human)}</label>
         <textarea id="reply-body" name="body" placeholder="Write a reply. It wakes the lead and whoever started the thread."></textarea>
         <div class="send" id="reply-send"></div>
@@ -669,12 +717,12 @@ async function fetchThread(id) {
 // Fetch JSON, giving up once nothing has arrived for 10 seconds. A slow answer that keeps coming is waited for,
 // and from the second failed poll in a row the wait doubles, up to 40 seconds, so a server that is only slow gets to answer.
 let failed = 0; // polls in a row
-async function ask(path, stop = new AbortController()) {
+async function ask(path, stop = new AbortController(), init) {
   let timer, text = "";
   const alive = () => (clearTimeout(timer), (timer = setTimeout(() => stop.abort(), 10000 * [1, 1, 2, 4][failed])));
   alive();
   try {
-    const res = await fetch(path, { signal: stop.signal }), body = res.body && res.body.getReader(), utf8 = new TextDecoder();
+    const res = await fetch(path, { ...init, signal: stop.signal }), body = res.body && res.body.getReader(), utf8 = new TextDecoder();
     for (let part; body && !(part = await body.read()).done; alive()) (text += utf8.decode(part.value, { stream: true })), text.trim() || (stop.heard ||= Date.now()); // only spaces yet
     return { ok: res.ok, status: res.status, data: text.trim() && JSON.parse(text) };
   } catch (e) {
@@ -711,12 +759,16 @@ function draw() {
     data = got.data;
   }
   const [makeFrame, fillFrame] = VIEWS[r.view];
-  if (!frame || frame.hash !== location.hash) {
+  const fresh = !frame || frame.hash !== location.hash;
+  if (fresh) {
     frame = { hash: location.hash };
     main.innerHTML = makeFrame(r);
     window.scrollTo(0, scrolls.get(location.hash) || 0);
   }
   fillFrame(r, data);
+  if (fresh) main.querySelectorAll("[data-draft]").forEach(giveBack);
+  if (r.view === "thread") settle(r.id, threads.get(r.id));
+  if (r.view === "index") settle("new", S.threads);
   chrome(r);
 }
 // The board in an answer. It may hold only what changed since `was`, the board this page had when it
@@ -770,7 +822,7 @@ async function poll() {
 function show() {
   next(2000);
   // Never run old page code against a new server, and never throw away what someone is typing.
-  if (S.build !== BUILD && ![...document.querySelectorAll("input, textarea")].some((f) => f.value !== f.defaultValue)) return location.reload();
+  if (S.build !== BUILD && !unkept.size && ![...document.querySelectorAll("input, textarea")].some((f) => f.value !== f.defaultValue)) return location.reload();
   draw();
 }
 const next = (ms) => (clearTimeout(timer), (timer = setTimeout(tick, ms)));
@@ -783,9 +835,11 @@ function tick() {
 }
 async function send(path, payload, errId) {
   const err = errId && document.getElementById(errId), was = S;
+  const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...payload, have: was.id }) };
   try {
-    const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...payload, have: was.id }) });
-    const j = await res.json();
+    // What has a key can be given up on when no answer comes, because sending it again does no harm.
+    const res = await (payload.key ? ask(path, undefined, init) : fetch(path, init).then(async (r) => ({ ok: r.ok, data: await r.json() })));
+    const j = res.data;
     if (!res.ok) return err && (err.textContent = j.error), null;
     const s = patched(was, j.state);
     take(was, s);
@@ -794,7 +848,7 @@ async function send(path, payload, errId) {
     draw();
     return j;
   } catch {
-    return err && (err.textContent = "Could not reach dazzle serve."), null;
+    return err && (err.textContent = `Could not reach dazzle serve.${payload.key ? " Your text is kept, and sending it again posts it only once." : ""}`), null;
   }
 }
 
@@ -832,6 +886,8 @@ document.addEventListener("click", async (e) => {
   if (act === "new") {
     const form = document.getElementById("new");
     form.hidden = !form.hidden;
+    const d = kept("new");
+    if (d) keep("new", { ...d, shut: form.hidden });
     if (!form.hidden) document.getElementById("new-body").focus();
     return;
   }
@@ -844,7 +900,10 @@ document.addEventListener("click", async (e) => {
   const box = document.getElementById("reply-body"), body = box ? box.value : "";
   if (act === "resolve" && !body.trim()) return (document.getElementById("reply-err").textContent = "Write a closing note first: what was done, and how to check it."), box.focus();
   const j = await sending(b.closest("form") || b, () => send(`/api/${act}`, { id: r.id, body }, "reply-err"));
-  if (j && box && (act === "resolve" || act === "reopen")) box.value = "";
+  if (!j || !box || (act !== "resolve" && act !== "reopen")) return;
+  const form = formOf(r.id); // another one, when the page was left and opened again meanwhile
+  if ((kept(r.id) || {}).body === body) keep(r.id);
+  if (form && form.elements.body.value === body) form.elements.body.value = "";
 });
 document.addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -855,12 +914,21 @@ document.addEventListener("submit", async (e) => {
   }
   const body = form.elements.body.value;
   if (!body.trim()) return form.elements.body.focus();
-  if (form.id === "reply") {
-    if (await sending(form, () => send("/api/reply", { id: route().id, body }, "reply-err"))) form.elements.body.value = "";
-  } else {
-    const j = await sending(form, () => send("/api/post", { channel: form.elements.channel.value.trim().replace(/^#/, ""), body }, "new-err"));
-    if (j) (form.elements.body.value = ""), (location.hash = `#/t/${j.id}`);
-  }
+  if (form.dataset.busy) return;
+  const k = form.dataset.draft, channel = form.elements.channel && form.elements.channel.value, was = kept(k);
+  const d = { body, channel, key: (was && was.body === body && was.channel === channel && was.key) || newKey() };
+  keep(k, d); // with its key before it goes out, so that it is never sent under another one
+  const j = await sending(form, () => (k === "new" ? send("/api/post", { channel: channel.trim().replace(/^#/, ""), body, key: d.key }, "new-err") : send("/api/reply", { id: Number(k), body, key: d.key }, "reply-err")));
+  if (!j) return;
+  sent(k, d);
+  if (form.elements.body.value === body) form.elements.body.value = ""; // also when the draft kept by now is another tab's
+  if (k === "new" && form.isConnected) location.hash = `#/t/${j.id}`;
+});
+document.addEventListener("input", (e) => e.target.form && e.target.form.dataset.draft && typed(e.target.form));
+// Sent from another tab, so its draft went while it had a key: the same text goes here too, and no other text.
+addEventListener("storage", (e) => {
+  const form = e.key && e.oldValue && !e.newValue && e.key.startsWith(HOME) && formOf(e.key.slice(HOME.length)), d = form && JSON.parse(e.oldValue);
+  if (d && d.key && form.elements.body.value === d.body) form.elements.body.value = "";
 });
 // Cmd or Ctrl with Enter sends.
 document.addEventListener("keydown", (e) => {

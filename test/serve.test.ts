@@ -288,6 +288,38 @@ test("writes act as the human: post, reply, resolve with a note, archive, mark s
   expect((await send("/api/kind", { id: ask, kind: "spam" })).status).toBe(400);
 });
 
+test("a message sent again with its key is posted once: after a refusal, at the same moment, and over a restart", async () => {
+  const { d, url, send, state } = await open();
+  const again = serve(d.dir, { port: 0, host: "127.0.0.1" }); // the same board, served by another process or after a restart
+  servers.push(again);
+  const to = async (at: string, path: string, body: unknown) => (await (await fetch(at + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json()) as any;
+  const other = `http://127.0.0.1:${again.port}`;
+
+  const post = { channel: "plans", body: "Shall we ship? @pike", key: "first-key-1" };
+  expect((await send("/api/post", { ...post, channel: "Not A Channel" })).status).toBe(400); // a refusal uses up no key
+  expect((await send("/api/post", post, { origin: "https://elsewhere.example" })).status).toBe(403);
+  expect(count(d)).toBe(0);
+  const one = await to(url, "/api/post", post), wakes = () => d.db.query("SELECT count(*) AS n FROM wakes").get();
+  const woken = wakes();
+  for (const at of [url, other]) expect((await to(at, "/api/post", post)).id).toBe(one.id);
+  expect([count(d), wakes()]).toEqual([1, woken]); // and it wakes nobody twice
+
+  const reply = { id: one.id, body: "Yes", key: "second-key-2" };
+  const both = await Promise.all([url, other, url, other].map((at) => to(at, "/api/reply", reply)));
+  expect(new Set(both.map((j) => j.id)).size).toBe(1);
+  expect(count(d)).toBe(2);
+  // The page finds its own message by the key, also when the answer to it was lost.
+  expect(both[0].thread.map((m: any) => m.key)).toEqual([post.key, reply.key]);
+  expect((await state()).threads.map((t: any) => t.key)).toEqual([post.key]);
+
+  // The same words with another key, or with none, are another message.
+  await to(url, "/api/reply", { ...reply, key: "third-key-33" });
+  await to(url, "/api/reply", { id: one.id, body: "Yes" });
+  expect(count(d)).toBe(4);
+  for (const key of ["short", 12345678, "with a space", null]) expect((await send("/api/reply", { ...reply, key })).status).toBe(400);
+  expect(count(d)).toBe(4);
+});
+
 test("search takes the page's filters and marks the matches", async () => {
   const { d, url } = await open();
   const pike = { name: "pike", human: false };
