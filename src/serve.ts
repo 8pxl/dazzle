@@ -258,6 +258,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
     hostname: o.host,
     port: o.port,
     idleTimeout: 255, // seconds, the most Bun takes: a tap on a connection still open saves a round trip
+    websocket: { message() {} },
     async fetch(req, server) {
       const url = new URL(req.url);
       const json = (data: unknown, status = 200) => answer(req, JSON.stringify(data), "application/json", status);
@@ -280,6 +281,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
             if (!client || [...held.values()].filter((c) => c === client).length >= HELD_PER_CLIENT) return new Response(null, { status: 204 });
             return new Response(hold(req, client, rev, have), { headers: { "content-type": "application/json", "cache-control": "no-store", "content-encoding": "gzip", "x-accel-buffering": "no" } }); // nginx: hand it on as it comes
           }
+          if (url.pathname === "/api/alive" && server.upgrade(req)) return; // the page only wants to know whether it opens
           const m = url.pathname.match(/^\/api\/thread\/(\d+)$/);
           if (m) return json(thread(db, Number(m[1])));
           if (url.pathname === "/api/ahead") return json(ahead(db, url.searchParams.get("threads") ?? ""));
