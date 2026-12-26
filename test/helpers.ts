@@ -1,5 +1,6 @@
 // Shared test setup: throwaway dazzles in a temp directory, and the CLI run as the human or an agent.
 import type { Database } from "bun:sqlite";
+import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +14,11 @@ import type { Run } from "../src/transcript";
 export const CLI = join(import.meta.dir, "..", "src", "cli.ts");
 const made: string[] = [];
 
+// Ends what this test process leaves, however it ends: also Ctrl-C, a time limit or kill -9, when no afterAll runs.
+// Everything a test dazzle starts has its folder in its command line, and the folder has our pid in its name.
+const MINE = `dazzle-test-${process.pid}-`;
+spawn("/bin/sh", ["-c", `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; for i in 1 2 3 4; do pkill -9 -f "/$1"; sleep 0.5; done; rm -rf "$2/$1"*`, "sh", MINE, tmpdir()], { detached: true, stdio: "ignore" }).unref();
+
 // Tests never touch the real registry or home directory. Every test file in a run shares this home,
 // and writing the registry recreates it, so every cleanup() removes it again rather than only the first.
 const home = mkdtempSync(join(tmpdir(), "dazzle-home-"));
@@ -24,7 +30,7 @@ export type Dazzle = { root: string; dir: string; db: Database };
 
 /** A fresh dazzle. `toml` replaces the blank template's formula; `agents` are hired by the lead. */
 export async function mk(o: { toml?: string; agents?: string[] } = {}): Promise<Dazzle> {
-  const root = mkdtempSync(join(tmpdir(), "dazzle-test-"));
+  const root = mkdtempSync(join(tmpdir(), MINE));
   made.push(root);
   const { dir } = await init(root, {});
   const db = openDb(paths(dir).db);
@@ -49,7 +55,7 @@ export const agentEnv = (dir: string, name: string, run?: number) => ({
 
 /** Run the CLI. `as` names an agent; without it the call is the human's. */
 export async function dz(d: Dazzle, args: string[], o: { as?: string; run?: number; stdin?: string; env?: Record<string, string> } = {}) {
-  const proc = Bun.spawn(["bun", CLI, ...args], {
+  const proc = Bun.spawn(["bun", `--cwd=${d.root}`, CLI, ...args], {
     cwd: d.root,
     env: { ...process.env, DAZZLE_DIR: d.dir, ...(o.as ? agentEnv(d.dir, o.as, o.run) : {}), ...o.env },
     stdin: o.stdin === undefined ? "ignore" : new Blob([o.stdin]),
@@ -90,7 +96,7 @@ const sups: ReturnType<typeof Bun.spawn>[] = [];
 
 /** Start a real supervisor process for a dazzle, ticking fast. */
 export function up(d: Dazzle, env: Record<string, string> = {}) {
-  const s = Bun.spawn(["bun", CLI, "up"], { cwd: d.root, env: { ...process.env, DAZZLE_DIR: d.dir, DAZZLE_TICK_MS: "60", ...env }, stdout: "ignore", stderr: "ignore" });
+  const s = Bun.spawn(["bun", `--cwd=${d.root}`, CLI, "up"], { cwd: d.root, env: { ...process.env, DAZZLE_DIR: d.dir, DAZZLE_TICK_MS: "60", ...env }, stdout: "ignore", stderr: "ignore" });
   sups.push(s);
   return s;
 }
