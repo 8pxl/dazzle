@@ -456,6 +456,39 @@ runs another command after it, and otherwise wakes the next run. A message pushe
 but never shown is still pending when the run ends, so the next run is woken for
 it. A crash requeues wakes as for any run.
 
+**Standby (Claude Code with `push_messages`).** Claude Code spends a second or more
+on its start before it calls the model. So when a run ends well, the supervisor
+starts that agent's next process at once. It is the process of a live run whose
+prompt is not in `runs/<id>.stdin` yet, and the next wake adds that. One process
+still serves one run.
+
+- **It is no run until it takes over.** Its run number is set aside by moving the
+  board's run counter on, with no row in `runs`. If it is never used, the number is
+  skipped. It is noted in the board's `meta` table, so that the next supervisor
+  clears it away if this one is killed.
+- **It is used only if a new process would be the same.** One fingerprint covers
+  the command, workspace, environment and date, the `claude` binary, the settings,
+  login, plugins, subagents and instruction and memory files Claude Code reads, and the
+  session's last entry. It must also answer within 200 ms, or, if it is still
+  starting, be at most 10 seconds old. Otherwise the run starts a new process.
+- **Only versions of Claude Code it was tested with have one,** those in `TESTED` in
+  `src/adapters/claude-code.ts`, because a new version may read something the
+  fingerprint does not know. With any other, every run starts as if there were no
+  standbys, and the supervisor's log says so once. `test/standby.test.ts` tests a
+  version: it traces which files the real one looks at.
+- **One failure ends them all.** If a standby ends while it waits, or the run that took
+  it over crashes (a usage limit aside), there are no more until the supervisor
+  restarts, and its log says so once. If the model had not said anything yet, the
+  run is taken back as if it had never been, and its wakes go to a new process in
+  the same session; otherwise it is a crash as any other. One that has shown no sign
+  of its prompt for 30 seconds is ended.
+- **It is thrown away** after 5 minutes, on `down` and `pause`, over the spend cap, when
+  its agent is retired, when three newer ones wait, or when less than a quarter of the
+  memory is available. With no supervisor left it ends by itself 30 seconds after its time.
+- **There is none** for a new session, after a crash, where there are more than 200
+  files to compare, or where the human has a `SessionStart` or `SessionEnd` hook,
+  which would run for a process nobody uses.
+
 | Adapter | Status | Invocation |
 |---|---|---|
 | `claude-code` | v1 | `claude -p --output-format stream-json --verbose --model … --permission-mode … [--resume id]` |

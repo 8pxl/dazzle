@@ -96,8 +96,10 @@ export function up(d: Dazzle, env: Record<string, string> = {}) {
 }
 
 export async function stopSupervisors(): Promise<void> {
-  for (const s of sups.splice(0)) s.kill("SIGKILL");
-  await sleep(50);
+  const all = sups.splice(0);
+  for (const s of all) s.kill(); // so that each clears its standbys away
+  await Promise.race([Promise.all(all.map((s) => s.exited)), sleep(3000)]);
+  for (const s of all) s.kill("SIGKILL");
 }
 
 export const runs = (d: Dazzle, agent: string) => d.db.query("SELECT * FROM runs WHERE agent = ? ORDER BY id").all(agent) as Run[];
