@@ -451,12 +451,78 @@ function edit(m) {
 const outRow = (m, where = "", text = m.body) => `<div class="msg all unsent"><div class="by"><span class="entry">${esc(S.human)}</span><span class="meta${m.error ? "" : " muted"}">${where}${m.error ? "Not sent" : "Sending…"}</span></div><div class="body">${prose(text)}</div>${m.error
   ? `<p class="opts meta" style="padding-top:0.375rem"><span>${esc(m.error)}</span> <button class="link" data-act="again" data-key="${m.key}">Send again</button> <button class="opt" data-act="edit" data-key="${m.key}">Edit</button></p>` : ""}</div>`;
 
+// ---- presses on their way ----
+// What Resolve, Reopen and Archive do shows at once too, on the thread's page. `pressed` holds each press until it is settled:
+// { act, id (its thread), from, to, by (who then holds the thread), body, last (the thread's last message) } and then `at`, the
+// state that has it, or `why` it failed. It is only laid over what is drawn: S and `threads` stay what the server sent.
+// A press has no key, so it is never sent again unasked, and one that failed may have been carried out all the same. So `lost`
+// says since when the page waits for the thread as it is after that. Only then it has an `error`, and its buttons again.
+const pressed = new Set();
+let laid = new Map(); // thread id -> the press that says how it looks
+const under = (t) => (laid.has(t.id) ? { ...t, state: laid.get(t.id).to, claimed_by: laid.get(t.id).by } : t);
+const onBoard = (p) => (S.threads.find((t) => t.id === p.id) || threads.get(p.id)[0] || {}).state;
+const noted = (p) => !p.body.trim() || threads.get(p.id).some((m) => m.id > p.last && m.author === S.human && !m.key && m.body === p.body.trim());
+function lay() {
+  laid = new Map();
+  for (const p of pressed) {
+    const msgs = threads.get(p.id);
+    if (p.lost && msgs.asked >= p.lost) {
+      p.lost = 0;
+      if (!msgs[0] || msgs[0].state !== p.to || !noted(p)) p.error = p.why;
+      else p.at = onBoard(p) === p.from ? S.id + 1 : S.id; // carried out, which the next state shows if this one does not
+    }
+    if (p.lost) fetchThread(p.id);
+    else if (p.error ? onBoard(p) === p.to && noted(p) : p.at <= S.id) finish(p);
+    else if (!p.error) {
+      // The first one waiting counts only while the board is as it was at the press: after that the board is right,
+      // whether it has this press or what someone else did. One pressed after it counts on what it does.
+      if (!laid.has(p.id) && onBoard(p) !== p.from) p.over = true;
+      if (!p.over) laid.set(p.id, p);
+    }
+  }
+}
+/** The board has it, so its text is no draft any more. */
+function finish(p) {
+  const form = formOf(p.id);
+  pressed.delete(p);
+  if ((kept(p.id) || {}).body === p.body) keep(p.id);
+  if (form && form.elements.body.value === p.body) form.elements.body.value = "";
+}
+async function press(act, id, to, body) {
+  for (const p of pressed) if (p.id === id && p.error) pressed.delete(p);
+  const t = under(S.threads.find((x) => x.id === id) || threads.get(id)[0]), before = going.get(id);
+  const p = { act, id, from: t.state, to, by: act === "archive" ? t.claimed_by : null, body, last: lastOf(threads.get(id)) };
+  pressed.add(p);
+  const answer = (async () => { // after what is still on its way, and not at all when that failed
+    let a = { error: "Not sent, because what was sent before it did not go through." };
+    if ((!before || (await before).reached) && ![...pressed].some((q) => q.id === id && q.why)) {
+      const stop = new AbortController(), late = setTimeout(() => stop.abort(), 10000);
+      a = await write(`/api/${act}`, { id, body }, stop);
+      clearTimeout(late);
+      if (!a.reached) a.error = "No answer came, and it is not on the board.";
+    }
+    if (a.j) p.at = (a.j.state.delta || a.j.state).id;
+    else (p.why = a.error), (p.lost = performance.now());
+    return a;
+  })();
+  going.set(id, answer);
+  draw();
+  await answer;
+  if (going.get(id) === answer) going.delete(id);
+  draw();
+}
+/** What became of the thread's last Archive, or of its last Resolve or Reopen, to be shown beside the button. */
+function said(id, archive) {
+  const p = [...pressed].filter((p) => p.id === id && (p.act === "archive") === archive).at(-1);
+  return !p ? "" : esc(p.error || (p.lost ? "Looking on the board…" : "Sending…"));
+}
+
 // ---- header and footer ----
 function chrome(r) {
   const fresh = S.inbox.filter((m) => m.new).length;
   const at = r.view === "thread" || r.view === "message" ? "index" : r.view === "agent" || r.view === "run" ? "team" : r.view;
   const item = (view, label) => `<a class="opt${at === view ? " on" : ""}" href="#/${view === "index" ? "" : view}">${label}</a>`;
-  const lost = [...out.values()].filter((m) => m.error).length;
+  const lost = [...out.values(), ...pressed].filter((m) => m.error && !m.told).length;
   fill("name", esc(S.dazzle));
   fill("nav", [`<span>${item("index", "Index")}${lost ? `<sup class="accent" title="Not sent">${lost}</sup>` : ""}</span>`, `<span>${item("inbox", "Inbox")}${fresh ? `<sup class="accent">${fresh}</sup>` : ""}</span>`, item("team", "Team"), item("log", "Log")].join(""));
   const theme = document.documentElement.dataset.theme;
@@ -482,9 +548,9 @@ const ixRow = (href, o) => `<a class="row all sub ${o.cls || ""}" href="${href}"
     <span class="c-last meta muted">${o.last}</span>
     <span class="c-phone meta clip">${o.phone ?? [o.no, o.chan, o.state, o.last].join(" · ")}</span>
   </a>`;
-// A row of the index: one thread.
-const row = once((t) => ixRow(`#/t/${t.id}`, {
-  cls: t.state, no: num(t.id), chan: esc(t.channel), state: stateText(t), last: when(t.last_at),
+// A row of the index: one thread, and what was pressed on it but is not settled.
+const row = once((t, sent) => ixRow(`#/t/${t.id}`, {
+  cls: t.state, no: num(t.id), chan: esc(t.channel), state: sent || stateText(t), last: when(t.last_at),
   title: `<span class="entry clip">${esc(title(t.body))}</span>${t.replies ? `<span class="meta muted">${t.replies}</span>` : ""}${t.tags.length ? `<span class="meta muted clip">${t.tags.map(esc).join(" ")}</span>` : ""}`,
 }));
 
@@ -520,7 +586,9 @@ function indexFill(r, found) {
   fill("channels", channels.map((c) => `<option value="${esc(c)}">`).join(""));
   // First what is on its way or did not arrive, replies too: whoever left their thread is told here.
   const unsent = [...out.values()].map((m) => outRow(m, m.to === "new" ? `${esc(m.channel)} · ` : `<a class="link" href="#/t/${m.to}">Reply to ${m.to}</a> · `, title(m.body)));
-  fill("rows", unsent.concat(r.q ? hits(found) : shown.length ? shown.map((t) => row(t)) : `<p class="empty all">${S.threads.length ? "Nothing here with these filters." : "The board is empty. Start a thread above, or run <code>dazzle post</code>."}</p>`), "start");
+  const does = (p) => p.act[0].toUpperCase() + p.act.slice(1), sent = new Map([...pressed].filter((p) => !p.error).map((p) => [p.id, `${does(p)} · Sending…`]));
+  for (const p of pressed) if (p.error && !p.told) unsent.push(`<div class="msg all unsent"><div class="by"><a class="link" href="#/t/${p.id}">${does(p)} ${p.id}</a><span class="meta">Not done</span></div><div class="body">${esc(p.error)}</div></div>`);
+  fill("rows", unsent.concat(r.q ? hits(found) : shown.length ? shown.map((t) => row(t, sent.get(t.id))) : `<p class="empty all">${S.threads.length ? "Nothing here with these filters." : "The board is empty. Start a thread above, or run <code>dazzle post</code>."}</p>`), "start");
   const running = S.agents.filter((a) => a.run).length;
   fill("glance", `${plural(S.agents.length, "agent")}, ${running} running${S.supervisor ? "" : " · supervisor down"}${S.paused ? " · paused" : ""}`);
   fill("rail-count", `${S.agents.length} of ${S.max_agents}`);
@@ -667,7 +735,7 @@ function agentFill(r, d) {
        ${woke ? `<p class="note meta muted">Woken by</p>${woke}` : ""}
        <p class="note meta muted">Newest output, updating while it runs</p>${output(d.live)}`
     : `<p class="empty all">${a ? `${doing(a)}. ${a.last_summary ? `Last: ${esc(a.last_summary)}` : ""}` : "Retired."}</p>`);
-  fill("agent-holds", d.holds.length ? d.holds.map((t) => row(t)) : '<p class="empty all">No threads claimed.</p>');
+  fill("agent-holds", d.holds.length ? d.holds.map((t) => row(t, "")) : '<p class="empty all">No threads claimed.</p>');
   fill("agent-runs", d.runs.length ? d.runs.map((u) => ixRow(`#/r/${u.id}`, {
       no: num(u.id), chan: esc(u.status), state: `${took(u)}${u.usd != null ? ` · ${money(u.usd)}` : ""}`, last: when(u.started_at),
       title: `<span class="entry clip">${u.summary ? esc(u.summary) : '<span class="faint">No summary</span>'}</span>`,
@@ -745,22 +813,24 @@ function threadFill(r) {
   document.getElementById("reply").hidden = !root;
   if (!root) return fill("title", "No such thread");
   const fromIndex = S.threads.find((t) => t.id === root.id);
-  const t = fromIndex ? { ...root, state: fromIndex.state, claimed_by: fromIndex.claimed_by, tags: fromIndex.tags } : root;
+  const t = under(fromIndex ? { ...root, state: fromIndex.state, claimed_by: fromIndex.claimed_by, tags: fromIndex.tags } : root);
   const [head, lede] = opening(root.body), people = [...new Set(msgs.map((m) => m.author))];
   fill("num", String(root.id));
   fill("title", esc(head));
   const fact = (k, v) => `<div><dt class="muted">${k}</dt><dd>${v}</dd></div>`;
   fill("facts", fact("Channel", esc(root.channel)) + fact("State", t.state === "claimed" ? "Claimed" : t.state || "Notice") + (t.claimed_by ? fact("Held by", esc(t.claimed_by)) : "") + (t.tags.length ? fact("Tags", t.tags.map((x) => `<a href="${indexHref({}, { tag: x })}">${esc(x)}</a>`).join(", ")) : "") + fact("Started", when(root.created_at, true)) + fact("Messages", msgs.length) + fact("Voices", people.length));
-  const act = (name, label) => `<button class="link" data-act="${name}">${label}</button>`;
-  fill("acts", t.state === "archived" ? act("unarchive", "Unarchive") : t.state ? act("archive", "Archive") : "");
+  const mine = [...pressed].filter((p) => p.id === r.id), waits = mine.filter((p) => !p.error), canWrite = t.state && t.state !== "archived";
+  const act = (name, label, off) => `<button class="link" data-act="${name}"${off ? " disabled" : ""}>${label}</button> <span>${said(r.id, true) || (canWrite ? "" : said(r.id, false))}</span>`;
+  fill("acts", t.state === "archived" ? act("unarchive", "Unarchive", waits.length) : t.state ? act("archive", "Archive", waits.some((p) => p.lost)) : "");
+  for (const p of mine) p.told = !!p.error;
   fill("msgs", msgs.map((m, i) => {
       // A message a teammate filed in the inbox can be moved between Questions and Updates, when filed wrong.
       const ib = m.kind === "post" && S.inbox.find((x) => x.id === m.id);
       return message(m, i === 0 ? lede : m.body, m.id === r.m, ib ? (ib.update ? "Questions" : "Updates") : "");
     }).concat([...out.values()].filter((m) => m.to === r.id).map((m) => outRow(m))), "end");
-  const canWrite = t.state && t.state !== "archived";
   document.getElementById("reply").hidden = !canWrite;
-  fill("reply-send", `<button class="link" type="submit">Send</button>${t.state === "resolved" ? '<button class="opt" type="button" data-act="reopen">Send and reopen</button>' : '<button class="opt" type="button" data-act="resolve">Send and resolve</button>'}<span class="meta err" id="reply-err"></span>`);
+  fill("reply-send", `<button class="link" type="submit">Send</button>${t.state === "resolved" ? '<button class="opt" type="button" data-act="reopen">Send and reopen</button>' : '<button class="opt" type="button" data-act="resolve">Send and resolve</button>'}<span class="meta err" id="reply-err">${said(r.id, false)}</span>`);
+  for (const c of document.getElementById("reply").elements) c.disabled = waits.some((p) => p.act !== "archive" || c.dataset.act); // a note stays in the field until it is on the board
   if (r.m && frame.jump !== r.m && document.getElementById(`m${r.m}`)) (frame.jump = r.m), document.getElementById(`m${r.m}`).scrollIntoView({ block: "center" });
 }
 // A thread always arrives whole: a message that is the same as before stays the same object, for `once`.
@@ -773,17 +843,17 @@ const asking = new Set(); // the threads being fetched
 async function fetchThread(id) {
   if (asking.has(id)) return;
   asking.add(id);
-  const rev = S.rev, had = threads.get(id);
+  const rev = S.rev, had = threads.get(id), asked = performance.now();
   try {
     const res = await ask(`/api/thread/${id}`), msgs = res.ok ? res.data : [];
-    msgs.rev = rev;
+    Object.assign(msgs, { rev, asked });
     if (threads.get(id) === had) hold(id, msgs); // else a reply's answer brought a newer one meanwhile
   } catch {
     return; // the next poll's draw asks again
   } finally {
     asking.delete(id);
   }
-  if (route().id === id || out.size) draw();
+  if (route().id === id || out.size || pressed.size) draw();
 }
 
 // ---- threads fetched ahead ----
@@ -844,6 +914,7 @@ async function ask(path, stop = new AbortController(), init) {
 const VIEWS = { index: [indexFrame, indexFill], inbox: [inboxFrame, inboxFill], team: [teamFrame, teamFill], log: [logFrame, logFill], thread: [threadFrame, threadFill], agent: [agentFrame, agentFill], run: [runFrame, runFill] };
 function draw() {
   const r = route();
+  lay();
   day = String(new Date()).replace(/\d+:\d+:\d+ /, "");
   if (r.view === "thread" || r.view === "message") {
     // What was fetched ahead counts only while it has the newest message the board shows.
@@ -937,7 +1008,7 @@ async function poll() {
 function show() {
   next(2000);
   // Never run old page code against a new server, and never throw away what someone is typing.
-  if (S.build !== BUILD && !unkept.size && !going.size && ![...document.querySelectorAll("input, textarea")].some((f) => f.value !== f.defaultValue)) return location.reload();
+  if (S.build !== BUILD && !unkept.size && !going.size && ![...pressed].some((p) => !p.error) && ![...document.querySelectorAll("input, textarea")].some((f) => f.value !== f.defaultValue)) return location.reload();
   draw();
 }
 const next = (ms) => (clearTimeout(timer), (timer = setTimeout(tick, ms)));
@@ -949,12 +1020,12 @@ function tick() {
   poll();
 }
 /** Write to the board and take what it answers: { j } with the answer, or { error }. `reached` says whether the server answered at all. */
-async function write(path, payload) {
+async function write(path, payload, own) {
   const was = S;
   const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...payload, have: was.id }) };
   try {
     // What has a key can be given up on when no answer comes, because sending it again does no harm.
-    const res = await (payload.key ? ask(path, undefined, init) : fetch(path, init).then(async (r) => ({ ok: r.ok, data: await r.json() })));
+    const res = await (payload.key || own ? ask(path, own, init) : fetch(path, init).then(async (r) => ({ ok: r.ok, data: await r.json() })));
     const j = res.data;
     if (!res.ok) return { error: j.error, reached: true };
     const s = patched(was, j.state);
@@ -993,6 +1064,7 @@ addEventListener("hashchange", draw);
 addEventListener("scroll", () => frame && scrolls.set(frame.hash, scrollY), { passive: true });
 document.addEventListener("visibilitychange", () => (document.hidden ? polling && polling.abort() : tick())); // a hidden tab holds no question
 
+let tapped = { at: 0 };
 document.addEventListener("click", async (e) => {
   const theme = e.target.closest("[data-theme-set]");
   if (theme) {
@@ -1022,11 +1094,12 @@ document.addEventListener("click", async (e) => {
   if (act === "refile") return sending(b, () => send("/api/kind", { id: Number(b.dataset.id), kind: b.dataset.kind }, "reply-err"));
   const box = document.getElementById("reply-body"), body = box ? box.value : "";
   if (act === "resolve" && !body.trim()) return (document.getElementById("reply-err").textContent = "Write a closing note first: what was done, and how to check it."), box.focus();
-  const j = await sending(b.closest("form") || b, async () => (await going.get(r.id), send(`/api/${act}`, { id: r.id, body }, "reply-err"))); // after a reply still on its way
-  if (!j || !box || (act !== "resolve" && act !== "reopen")) return;
-  const form = formOf(r.id); // another one, when the page was left and opened again meanwhile
-  if ((kept(r.id) || {}).body === body) keep(r.id);
-  if (form && form.elements.body.value === body) form.elements.body.value = "";
+  // The opposite button is now where the pressed one was. The second tap of a double tap is not meant for it.
+  const spot = b.closest("[id]").id;
+  if (tapped.spot === spot && Date.now() - tapped.at < 600) return;
+  tapped = { spot, at: Date.now() };
+  if (act === "unarchive") return sending(b, async () => (await going.get(r.id), send("/api/unarchive", { id: r.id }, "reply-err"))); // after a reply still on its way
+  press(act, r.id, { resolve: "resolved", reopen: "open", archive: "archived" }[act], act === "archive" ? "" : body);
 });
 document.addEventListener("submit", (e) => {
   e.preventDefault();
