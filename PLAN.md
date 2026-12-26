@@ -462,6 +462,34 @@ runs another command after it, and otherwise wakes the next run. A message pushe
 but never shown is still pending when the run ends, so the next run is woken for
 it. A crash requeues wakes as for any run.
 
+**Standby (Claude Code with `push_messages`).** Claude Code spends a second or more
+on its start before it calls the model. So when a run ends well, the supervisor
+starts that agent's next process at once. It is the process of a live run whose
+prompt is not in `runs/<id>.stdin` yet, and the next wake adds that. One process
+still serves one run.
+
+- **It is no run until a wake takes it over.** Its run number is set aside by moving
+  the board's run counter on, with no row in `runs`. If it is never used, the number
+  is skipped.
+- **It is used only if a new process would be the same.** One fingerprint covers the
+  command, workspace, environment and date, the settings, login, subagents and
+  instruction and memory files Claude Code reads, and the session's last entry. It must
+  also have started, and answer within 200 ms. Otherwise the run starts a new process.
+- **Where that can't be told for sure there is none:** an instruction file with an `@`
+  that may refer to another file, an enabled plugin, managed settings, more than 200
+  files, or a `claude` that is not a link to a version in `TESTED` in
+  `src/adapters/claude-code.ts`, as its installer makes it. `test/standby.test.ts` tests
+  a version: it traces which files the real one looks at. There is also none where the
+  human has a `SessionStart` or `SessionEnd` hook, which would run for a process nobody
+  uses. The supervisor's log gives each reason once.
+- **One failure ends them all.** If one ends while it waits, or a run that took one
+  over crashes (a usage limit aside), there are no more until the supervisor restarts.
+  If the model had not said anything yet, the crash is not counted, so a new process
+  tries at once, in the same session.
+- **It is thrown away** after 5 minutes, on `down` and `pause`, over the spend cap, when
+  its agent is retired, when three newer ones wait, or when less than a quarter of the
+  memory is available. If the supervisor is killed, it ends by itself after 5.5 minutes.
+
 | Adapter | Status | Invocation |
 |---|---|---|
 | `claude-code` | v1 | `claude -p --output-format stream-json --verbose --model … --permission-mode … [--resume id]` |

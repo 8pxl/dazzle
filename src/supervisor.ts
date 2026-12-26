@@ -5,6 +5,7 @@
 import { Database } from "bun:sqlite";
 import { spawn } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
+import { freemem, totalmem } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { ADAPTERS } from "./adapters";
@@ -33,6 +34,15 @@ const FAR_MS = 32 * 24 * 60 * 60_000;
 
 /** How old a teammate's message is before it is pushed: `dazzle wait`, which looks every second, returns it first. */
 const WAIT_MS = 1500;
+
+/** How long a standby waits for its agent to wake, and how many may wait at once: the newest. */
+const STANDBY_MS = Number(process.env.DAZZLE_STANDBY_MS) || 5 * 60_000, STANDBYS = 3;
+
+/**
+ * An agent's next process, started when its last run ended, so that a wake need not wait for the harness to start: the
+ * process of a live run whose prompt is not in its input yet. It is no run, and does nothing, until a wake adds that.
+ */
+type Standby = { id: number; pid: number; at: number; session: string; like: string };
 
 /** A message pushed into a running agent's session. The tag at the start is how its echo is recognised. */
 const pushedText = (m: Pushed, human: string) => {
@@ -162,6 +172,11 @@ export class Supervisor {
   private early = new Set<string>(); // agents whose last pause was cut short, to end as a limit lifts
   private cut = new Set<number>(); // runs the machine went down under, which are not counted as crashes
 
+  private standbys = new Map<string, Standby>(); // by agent, the oldest first
+  private rested: string[] = []; // agents whose run has just ended well
+  private distrust = false; // a standby has failed: no more of them
+  private told = new Set<string>(); // why there was no standby, each reason logged once
+
   constructor(private dir: string) {
     this.p = paths(dir);
     this.db = openDb(this.p.db);
@@ -187,7 +202,7 @@ export class Supervisor {
     const ps = live.length ? Bun.spawnSync(["ps", "-ww", "-o", "pid=", "-o", "command=", "-p", live.map((r) => r.pid).join(",")]).stdout.toString() : "";
     const lines = new Map(ps.split("\n").map((line) => [parseInt(line), line]));
     for (const r of live) {
-      if (lines.get(r.pid!)?.includes(this.p.run(r.agent, r.id, "jsonl"))) this.say(`adopted run ${r.id} (${r.agent}, pid ${r.pid})`);
+      if (lines.get(r.pid!)?.includes(this.p.run(r.agent, r.id, "jsonl")) && !this.stranded(r)) this.say(`adopted run ${r.id} (${r.agent}, pid ${r.pid})`);
       else this.db.run("UPDATE runs SET pid = NULL WHERE id = ?", [r.id]);
     }
     // If the machine has started again since a supervisor last did, that is what ended the runs that are gone.
@@ -207,7 +222,7 @@ export class Supervisor {
       this.everyMinute();
     }
     this.push();
-    if (existsSync(this.p.paused) || this.overBudget()) return;
+    if (existsSync(this.p.paused) || this.overBudget()) return this.drop();
     const due = this.db
       .query(
         `SELECT DISTINCT w.agent FROM wakes w JOIN agents a ON a.name = w.agent AND a.status = 'active'
@@ -215,6 +230,7 @@ export class Supervisor {
       )
       .all(now()) as { agent: string }[];
     for (const { agent } of due) if (this.housed(getAgent(this.db, agent)!)) this.start(getAgent(this.db, agent)!);
+    this.standBy();
   }
 
   /** False until git has made the agent's worktree. What wakes the agent waits, and the tick after that starts it, there or in the project root. */
@@ -357,8 +373,10 @@ export class Supervisor {
         this.lifts.delete(r.id);
         this.early.delete(r.agent);
         this.say(`run ${r.id} (${r.agent}) ended`);
+        this.rested.push(r.agent);
         continue;
       }
+      const spared = this.failedAhead(r, code);
       this.db.transaction(() => {
         this.db.run("UPDATE runs SET status = 'crashed', ended_at = ?, exit_code = ? WHERE id = ?", [now(), code, r.id]);
         // Nothing the run was woken for is lost: its wakes go back in the queue, after a growing pause.
@@ -369,6 +387,7 @@ export class Supervisor {
         // The machine went down under it, which is not the agent's doing: it is not counted either. Unless it is the
         // second crash in a row, as an agent may be what brings the machine down.
         if (n > 1 || code !== null) this.cut.delete(r.id);
+        if (spared) this.cut.add(r.id);
         const counted = crashes.filter((x) => !this.cut.has(x.id)).length;
         let pause = counted && Math.min(PAUSE_MS * 2 ** (counted - 1), LONGEST_PAUSE_MS);
         // Refused by a usage limit, the agent tries again the moment it lifts. Until then it tries at the slowest
@@ -420,49 +439,161 @@ export class Supervisor {
   private start(a: Agent): void {
     const conf = agentConf(this.f, a);
     const adapter = ADAPTERS[conf.harness]!;
-    const { id, wakes, sessionId } = this.db
+    const ready = this.ready(a);
+    const { id, wakes, sessionId, ahead } = this.db
       .transaction(() => {
         // Stay alive by default: resume the last session.
         // Read under the write lock, so a lead's `dazzle fresh` can't land between this and the new run.
         const sessionId = this.resumes(a.name, conf.harness);
-        const id = Number(this.db.run("INSERT INTO runs (agent, harness, started_at) VALUES (?, ?, ?)", [a.name, conf.harness, now()]).lastInsertRowid);
+        const ahead = ready?.session === sessionId ? ready : undefined;
+        const id = Number(this.db.run("INSERT INTO runs (id, agent, harness, started_at, pid) VALUES (?, ?, ?, ?, ?)", [ahead?.id ?? null, a.name, conf.harness, now(), ahead?.pid ?? null]).lastInsertRowid);
         this.db.run("UPDATE wakes SET status = 'taken', run_id = ? WHERE agent = ? AND status = 'pending' AND due_at <= ?", [id, a.name, now()]);
-        return { id, sessionId, wakes: this.db.query("SELECT id, reason, source_msg FROM wakes WHERE run_id = ?").all(id) as Wake[] };
+        return { id, sessionId, ahead, wakes: this.db.query("SELECT id, reason, source_msg FROM wakes WHERE run_id = ?").all(id) as Wake[] };
       })
       .immediate();
+    if (ahead) this.standbys.delete(a.name);
+    else this.drop(a.name);
 
     try {
       const cwd = workspace(this.dir, a.name, conf.workspace, true);
-      const file = (ext: string) => this.p.run(a.name, id, ext);
       const prompt = buildPrompt(this.db, this.dir, this.f, a, { runId: id, resumed: !!sessionId, cwd, wakes });
-      writeAtomic(file("prompt"), prompt);
-      // Unset means on only where it has been tried: nobody has run a live run's shell on macOS yet.
-      const live = (conf.push_messages ?? process.platform === "linux") && adapter.push ? file("fifo") : undefined;
-      if (live) writeAtomic(file("stdin"), adapter.push!.line(prompt) + "\n");
-      const cmd = adapter.command({ promptFile: file("prompt"), sessionId, model: conf.model, effort: conf.effort, permissionMode: conf.permission_mode, command: conf.command, live, slept: file("slept") });
-      const env: Record<string, string> = {};
-      for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !adapter.strip?.test(k)) env[k] = v;
-      Object.assign(env, adapter.env, {
-        DAZZLE_DIR: this.dir,
-        DAZZLE_AGENT: a.name,
-        DAZZLE_TOKEN: token(this.dir, a.name),
-        DAZZLE_RUN: String(id),
-        PATH: `${this.p.bin}:${process.env.PATH ?? ""}`,
-      });
-      // Detached, in its own process group, with the exit code written to a file: the run
-      // outlives this supervisor, and whichever supervisor is around later can tell how it ended.
-      const out = shq(file("jsonl")), exit = shq(file("exit"));
-      const sh = live ? liveShell(cmd, shq(file("stdin")), shq(live), out, exit, adapter.push!.done) : `${cmd} > ${out} 2>&1; echo $? > ${exit}`;
-      const child = spawn("/bin/sh", ["-c", `${sh}\necho > ${shq(this.p.nudge)}`], { cwd, env, detached: true, stdio: "ignore" });
-      child.on("error", (e) => this.say(`run ${id} (${a.name}) failed to start: ${e.message}`));
-      child.unref();
-      this.db.run("UPDATE runs SET pid = ? WHERE id = ?", [child.pid ?? null, id]);
-      this.say(`run ${id} (${a.name}) started${sessionId ? ", resuming its session" : ""}: ${wakes.map((w) => w.reason).join(", ")}`);
+      writeAtomic(this.p.run(a.name, id, "prompt"), prompt);
+      const input = adapter.push?.line(prompt);
+      if (ahead) appendFileSync(this.p.run(a.name, id, "stdin"), input + "\n");
+      else this.db.run("UPDATE runs SET pid = ? WHERE id = ?", [this.launch(a, id, sessionId, input) ?? null, id]);
+      this.say(`run ${id} (${a.name}) started${ahead ? " on standby" : ""}${sessionId ? ", resuming its session" : ""}: ${wakes.map((w) => w.reason).join(", ")}`);
     } catch (e) {
       // Leave the row running with no pid: the next tick reaps it as a crash and requeues its wakes.
       this.say(`run ${id} (${a.name}) failed to start: ${(e as Error).message}`);
       writeAtomic(this.p.run(a.name, id, "jsonl"), `dazzle could not start this run: ${(e as Error).message}\n`);
     }
+  }
+
+  /** What a run's process is: its shell, folder and environment. `live` if it takes its prompt, and more, from its input file. */
+  private recipe(a: Agent, id: number, sessionId?: string) {
+    const conf = agentConf(this.f, a);
+    const adapter = ADAPTERS[conf.harness]!;
+    const file = (ext: string) => this.p.run(a.name, id, ext);
+    // Unset means on only where it has been tried: nobody has run a live run's shell on macOS yet.
+    const live = (conf.push_messages ?? process.platform === "linux") && adapter.push ? file("fifo") : undefined;
+    const cmd = adapter.command({ promptFile: file("prompt"), sessionId, model: conf.model, effort: conf.effort, permissionMode: conf.permission_mode, command: conf.command, live, slept: file("slept") });
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !adapter.strip?.test(k)) env[k] = v;
+    Object.assign(env, adapter.env, {
+      DAZZLE_DIR: this.dir,
+      DAZZLE_AGENT: a.name,
+      DAZZLE_TOKEN: token(this.dir, a.name),
+      DAZZLE_RUN: String(id),
+      PATH: `${this.p.bin}:${process.env.PATH ?? ""}`,
+    });
+    const out = shq(file("jsonl")), exit = shq(file("exit"));
+    const sh = live ? liveShell(cmd, shq(file("stdin")), shq(live), out, exit, adapter.push!.done) : `${cmd} > ${out} 2>&1; echo $? > ${exit}`;
+    return { live, env, cwd: workspace(this.dir, a.name, conf.workspace, true), sh: `${sh}\necho > ${shq(this.p.nudge)}` };
+  }
+
+  /** Start a run's process and return its pid. For a live run, `input` is the first line it reads. */
+  private launch(a: Agent, id: number, sessionId?: string, input?: string, before = ""): number | undefined {
+    const { live, env, cwd, sh } = this.recipe(a, id, sessionId);
+    if (live) writeAtomic(this.p.run(a.name, id, "stdin"), input + "\n");
+    // Detached, in its own process group, with the exit code written to a file: the run
+    // outlives this supervisor, and whichever supervisor is around later can tell how it ended.
+    const child = spawn("/bin/sh", ["-c", before + sh], { cwd, env, detached: true, stdio: "ignore" });
+    child.on("error", (e) => this.say(`run ${id} (${a.name}) failed to start: ${e.message}`));
+    child.unref();
+    return child.pid;
+  }
+
+  /** Throw away the standbys that have had their time, and start the next process of the agents whose run has just ended well. */
+  private standBy(): void {
+    const roomy = freemem() > totalmem() / 4;
+    for (const [name, s] of this.standbys) {
+      const old = Date.now() - s.at > STANDBY_MS;
+      if (!old && !alive(s.pid)) this.noMore(`${name}'s ended while it waited`);
+      else if (old || !roomy || getAgent(this.db, name)?.status !== "active") this.drop(name);
+    }
+    for (const name of this.rested.splice(0)) {
+      const a = getAgent(this.db, name)!, { harness } = agentConf(this.f, a), session = this.resumes(name, harness);
+      if (this.distrust || !roomy || !session || a.status !== "active" || this.db.query("SELECT 1 FROM runs WHERE agent = ? AND status = 'running'").get(name)) continue;
+      try {
+        const at = Date.now(), like = this.like(a, session);
+        if (!like) continue;
+        if (this.standbys.size >= STANDBYS) this.drop(this.standbys.keys().next().value);
+        // Setting the run's number aside keeps every other run off it. If the standby is never used, it is skipped.
+        const { seq: id } = this.db.query("UPDATE sqlite_sequence SET seq = seq + 1 WHERE name = 'runs' RETURNING seq").get() as { seq: number };
+        // Should no supervisor be left to throw it away, it goes by itself.
+        const f = this.p.run(name, id, ""), last = `(trap 'kill $n' TERM; sleep ${STANDBY_MS / 900} & n=$!; wait $n && [ ! -e ${shq(`${f}prompt`)} ] && rm -f ${shq(f)}* && kill 0) & nap=$!\ntrap 'kill $nap' EXIT\n`;
+        const pid = this.launch(a, id, session, ADAPTERS[harness]!.ahead!.ask, last);
+        if (pid) this.standbys.set(name, { id, pid, at, session, like });
+      } catch (e) {
+        // Something it depends on can't be read, or rules it out: the next run starts as ever.
+        const why = (e as Error).message;
+        if (!this.told.has(why)) this.say(`no standby: ${why}`);
+        this.told.add(why);
+      }
+    }
+  }
+
+  /** A fingerprint of all that decides what an agent's next process would be, but its run's number. Undefined if its harness can't be started ahead. */
+  private like(a: Agent, session: string): string | undefined {
+    const { live, env, cwd, sh } = this.recipe(a, 0, session), ahead = ADAPTERS[agentConf(this.f, a).harness]!.ahead;
+    return live && ahead && String(Bun.hash(JSON.stringify([env, cwd, sh, new Date().toDateString(), ahead.reads(cwd, session, env)])));
+  }
+
+  /** An agent's standby, if it is just what a new process would be, has started, and answers now. In any doubt, none. */
+  private ready(a: Agent): Standby | undefined {
+    const s = this.standbys.get(a.name);
+    if (!s) return;
+    try {
+      const { ask, answer } = ADAPTERS[agentConf(this.f, a).harness]!.ahead!, answers = () => readFileSync(this.p.run(a.name, s.id, "jsonl"), "utf8").split(answer).length;
+      const n = answers();
+      if (n === 1 || !alive(s.pid) || s.like !== this.like(a, s.session)) return;
+      appendFileSync(this.p.run(a.name, s.id, "stdin"), `${ask}\n`); // it may hang by now, and must not hold the wake up
+      for (const end = Date.now() + 200; Date.now() < end; Bun.sleepSync(2)) if (answers() > n) return s;
+    } catch {}
+  }
+
+  /** Throw standbys away: all, or one agent's. Nobody need wait for this, and it kills what won't stop. */
+  drop(agent?: string): void {
+    for (const [name, s] of this.standbys) {
+      if (agent && name !== agent) continue;
+      this.standbys.delete(name);
+      const f = this.p.run(name, s.id, "");
+      const stop = `pgrep -g ${s.pid} -f ${shq(f.replace(/[^\w/]/g, "."))} > /dev/null && { kill -TERM -${s.pid}; sleep 2; kill -KILL -${s.pid}; }; rm -f ${shq(f)}*`;
+      spawn("/bin/sh", ["-c", stop], { detached: true, stdio: "ignore" }).unref();
+    }
+  }
+
+  /** A standby failed, so what is taken for granted about the harness may no longer hold. Every run starts a new process until the next supervisor. */
+  private noMore(why: string): void {
+    if (!this.distrust) this.say(`no more standbys until the supervisor restarts: ${why}`);
+    this.distrust = true;
+    this.drop();
+  }
+
+  /** Did this run take over a standby? The question it was asked then comes first in its input. */
+  private tookOver(r: Run): boolean {
+    const ahead = ADAPTERS[r.harness]?.ahead, input = this.p.run(r.agent, r.id, "stdin");
+    return !!ahead && existsSync(input) && readFileSync(input, "utf8").startsWith(ahead.ask);
+  }
+
+  /** The supervisor that is gone may have been about to give a run on standby its prompt. If so, end it: it is tried again. */
+  private stranded(r: Run): boolean {
+    if (!this.tookOver(r)) return false;
+    this.ingest(r);
+    if (this.unprompted(r)) killGroup(r.pid!);
+    return this.unprompted(r);
+  }
+
+  /**
+   * If a run on standby has crashed, use no more of them. Its session is not to blame, so the next run resumes it.
+   * True if the crash is not to be counted, as the model had said nothing yet: then a new process tries at once.
+   */
+  private failedAhead(r: Run, code: number | null): boolean {
+    if (this.lifts.has(r.id) || !this.tookOver(r)) return false; // a usage limit is no fault of the standby
+    if (r.pid) this.noMore(`run ${r.id} (${r.agent}), which took one over, crashed`);
+    this.db.run("UPDATE runs SET session_id = coalesce(session_id, ?) WHERE id = ?", [this.resumes(r.agent, r.harness, r.id) ?? null, r.id]);
+    // Killed, it may have left something behind that still works, so that one waits as after any crash.
+    return code !== null && !(this.db.query("SELECT context FROM runs WHERE id = ?").get(r.id) as Run).context;
   }
 
   /**
@@ -574,6 +705,7 @@ export async function up(dir: string): Promise<void> {
     }
     await changed(dir, s.db, rest);
   }
+  s.drop();
   s.say("supervisor down");
   rmSync(p.pid, { force: true });
   // A copy goes on until this process is gone. The lock is held as long, so the next supervisor can't start a second one beside it.
