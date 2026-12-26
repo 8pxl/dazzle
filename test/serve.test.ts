@@ -409,6 +409,47 @@ test("search takes the page's filters and marks the matches", async () => {
   expect(d.db.query("SELECT count(*) AS n FROM wakes WHERE agent = 'human' AND status = 'taken'").get()).toEqual({ n: 0 });
 });
 
+test("once a line that died is back, the page asks again what was stuck, with its key, and a server that is only slow once", async () => {
+  const { url } = await open();
+  const ws = new WebSocket(`${url.replace("http", "ws")}/api/alive`);
+  await new Promise((opened, no) => ((ws.onopen = opened), (ws.onerror = no)));
+  ws.close();
+
+  const source = readFileSync(join(import.meta.dir, "..", "src", "ui.html"), "utf8").match(/^let failed = 0;[\s\S]*?(?=^const VIEWS)/m)![0];
+  const asked: { path: string; body?: string; answer: (r: Response) => void }[] = [];
+  let up = false;
+  /** Answers only when told to. */
+  const line = (path: string, init: RequestInit) =>
+    new Promise<Response>((answer, no) => {
+      asked.push({ path, body: init.body as string, answer });
+      init.signal!.addEventListener("abort", () => no(init.signal!.reason));
+    });
+  /** Opens while the line is up. */
+  class Socket {
+    onopen = () => {};
+    onclose = () => {};
+    constructor() { setTimeout(() => (up ? this.onopen() : this.close())); }
+    close() { setTimeout(() => this.onclose()); }
+  }
+  const page = new Function("fetch", "WebSocket", "location", `let offline = true; ${source}; return { ask, probe }`)(line, Socket, { origin: url }) as { ask: (...of: any[]) => Promise<any>; probe: () => void };
+  const { ask } = page, probe = () => (page.probe(), Bun.sleep(50));
+
+  const post = ask("/api/reply", undefined, { method: "POST", body: "with its key" }), stop = new AbortController();
+  const poll = ask("/api/state", stop).catch((e) => e);
+  await Bun.sleep(5);
+  await probe();
+  expect(asked.length).toBe(2); // the line is still dead: nothing is dropped
+  up = true;
+  await probe();
+  expect(await poll).toBe("stuck"); // the poll asks anew by itself
+  expect(asked.map((q) => [q.path, q.body])).toEqual([["/api/reply", "with its key"], ["/api/state", undefined], ["/api/reply", "with its key"]]);
+  await Bun.sleep(5);
+  await probe();
+  expect(asked.length).toBe(3); // the server answers small questions, so it is slow, and gets its time
+  asked[2]!.answer(Response.json({ id: 1 }));
+  expect((await post).data).toEqual({ id: 1 });
+});
+
 test("another site can't write through the page, and a foreign hostname can't reach it", async () => {
   const { d, url, send } = await open();
   // A plain HTML form on another site can only send these content types, and can't set headers.

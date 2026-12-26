@@ -615,8 +615,8 @@ async function fetchPage(path) {
   const rev = S.rev, before = pages.get(path), had = (before || {}).data || {}, out = had.live || had; // an agent's page has its run's output in `live`
   let data;
   try {
-    const res = await fetch(out.have ? `${path}?have=${out.have}` : path, { signal: AbortSignal.timeout(20000) });
-    data = await res.json();
+    const res = await ask(out.have ? `${path}?have=${out.have}` : path, undefined, undefined, 20000);
+    data = res.data;
     if (!res.ok) data = { error: data.error || "Not found." };
     else if (data.live) data.live = joined(out, data.live);
     else if (data.run) data = joined(out, data);
@@ -826,20 +826,44 @@ addEventListener("load", fetchAhead); // not before the page and its fonts are h
 // Fetch JSON, giving up once nothing has arrived for 10 seconds. A slow answer that keeps coming is waited for,
 // and from the second failed poll in a row the wait doubles, up to 40 seconds, so a server that is only slow gets to answer.
 let failed = 0; // polls in a row
-async function ask(path, stop = new AbortController(), init) {
+const open = new Map(); // what waits for an answer: its AbortController -> when something last arrived for it
+async function ask(path, own, init, quiet = 10000 * [1, 1, 2, 4][failed]) {
   let timer, text = "";
-  const alive = () => (clearTimeout(timer), (timer = setTimeout(() => stop.abort(), 10000 * [1, 1, 2, 4][failed])));
+  const stop = own || new AbortController();
+  const alive = () => (open.set(stop, Date.now()), clearTimeout(timer), (timer = setTimeout(() => stop.abort(), quiet)));
   alive();
   try {
     const res = await fetch(path, { ...init, signal: stop.signal }), body = res.body && res.body.getReader(), utf8 = new TextDecoder();
     for (let part; body && !(part = await body.read()).done; alive()) (text += utf8.decode(part.value, { stream: true })), text.trim() || (stop.heard ||= Date.now()); // only spaces yet
     return { ok: res.ok, status: res.status, data: text.trim() && JSON.parse(text) };
   } catch (e) {
+    if (stop.signal.reason === STUCK && !own) return ask(path, own, init, quiet); // a message has its key, so it is not posted twice
     if (stop.signal.aborted || !text || text.trim()) throw e;
     return { data: "" }; // cut off while the server had only said that it is waiting: no news so far
   } finally {
     clearTimeout(timer);
+    open.delete(stop);
   }
+}
+// What was asked on a line that then died stays stuck for a while after the line is back. So while not connected and
+// waiting for an answer, the page tries about every 6 seconds whether a websocket opens. If one does after others did
+// not, the line is back, and what has been silent since before is asked again. Once only: if they open and the answers
+// still do not come, the server is slow, and gets its time. A websocket, because a browser goes on connecting for a
+// fetch that was given up, minutes long, and allows only six at once: soon there would be no new attempt at all.
+const STUCK = "stuck";
+let probing = false, dead = true; // dead: no websocket opened since the line was lost
+const again = (since) => open.forEach((heard, stop) => heard < since && stop.abort(STUCK));
+function probe() {
+  if (probing) return;
+  probing = true;
+  const since = Date.now(), ws = new WebSocket(`${location.origin.replace("http", "ws")}/api/alive`), late = setTimeout(() => ws.close(), 5500);
+  let ok = false;
+  ws.onopen = () => {
+    ok = true;
+    ws.close();
+    if (offline && dead) (dead = false), again(since);
+  };
+  ws.onclose = () => (clearTimeout(late), (probing = false), ok || (dead = true));
 }
 const VIEWS = { index: [indexFrame, indexFill], inbox: [inboxFrame, inboxFill], team: [teamFrame, teamFill], log: [logFrame, logFill], thread: [threadFrame, threadFill], agent: [agentFrame, agentFill], run: [runFrame, runFill] };
 function draw() {
@@ -917,7 +941,9 @@ async function poll() {
   try {
     const res = await ask(`/api/state?rev=${encodeURIComponent(was.rev)}&have=${was.id}${offline || line === "doubt" || line === "holds back" ? "" : "&wait"}`, stop);
     if (res.data && res.status === 200) take(was, patched(was, res.data));
+    if (offline && dead) again(asked);
     offline = false;
+    dead = true;
     failed = 0;
     if (line === "doubt") line = "holds back";
   } catch {
@@ -940,10 +966,13 @@ function show() {
   if (S.build !== BUILD && !unkept.size && !going.size && ![...document.querySelectorAll("input, textarea")].some((f) => f.value !== f.defaultValue)) return location.reload();
   draw();
 }
-const next = (ms) => (clearTimeout(timer), (timer = setTimeout(tick, ms)));
+let due = 0; // when `tick` should run
+const next = (ms) => (clearTimeout(timer), (due = Date.now() + ms), (timer = setTimeout(tick, ms)));
 // Ask, or while a question waits draw all the same, for ages and a live run's output. One just asked gets a moment to bring news first.
 function tick() {
   if (document.hidden) return;
+  if (polling && Date.now() - due > 5000) polling.abort(); // the machine slept, and the line it was asked on is likely gone
+  if (polling && offline) probe();
   if (polling) return show();
   next(250);
   poll();
