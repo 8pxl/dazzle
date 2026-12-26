@@ -72,7 +72,12 @@ function state(db: Database, dir: string, rev = revision(db, dir)) {
 /** The log's last 200 entries, those after `after` only: entries never change, so a page keeps the ones it has. */
 const logAfter = (db: Database, after: number) => board.messages(db, { name: "", human: true }, { channel: "log", limit: 200 }).filter((m) => m.id > after);
 
-const thread = (db: Database, id: number) => board.keyed(db, board.messages(db, { name: "", human: true }, { thread: id, limit: 5000 }));
+/** A thread's messages. Of an archived one, the first also says what Unarchive brings back. */
+function thread(db: Database, id: number) {
+  const msgs = board.keyed(db, board.messages(db, { name: "", human: true }, { thread: id, limit: 5000 }));
+  if (msgs[0]?.state === "archived") Object.assign(msgs[0], db.query("SELECT prev_state FROM messages WHERE id = ?").get(msgs[0].thread_id));
+  return msgs;
+}
 
 const AHEAD_THREAD = 32_000, AHEAD_ALL = 64_000; // bytes, with 300 for each message beside its text
 /**
