@@ -8,7 +8,7 @@ import { roster } from "../src/agents";
 import { post } from "../src/board";
 import { paths } from "../src/dir";
 import { appliedFormula } from "../src/formula";
-import { down, fireSchedules, lockHeld } from "../src/supervisor";
+import { down, fireSchedules, lockHeld, Supervisor } from "../src/supervisor";
 import { spentToday } from "../src/wakes";
 import { cleanup, type Dazzle, done, dz, ECHO, fake, GATE, mk, open, promptOf as prompt, runs, says, sleep, stopSupervisors, until, up } from "./helpers";
 
@@ -106,6 +106,30 @@ test("kill -9 of the supervisor mid-run loses nothing: a new one adopts the run"
   expect(run).toMatchObject({ status: "ok", exit_code: 0, pid });
   expect(more).toEqual([]); // adopted, not started again
   expect(replies(d, ask.id)).toEqual(["pike: got it"]);
+});
+
+test("a restart adopts exactly the runs whose recorded pid is still theirs", async () => {
+  const d = await fake(GATE);
+  const log = (id: number) => paths(d.dir).run("pike", id, "jsonl");
+  const start = (script: string) => Bun.spawn(["/bin/sh", "-c", script], { stdin: "pipe", stdout: "ignore", stderr: "ignore" });
+  const wait = "read x; true"; // waits for the pipe in the shell itself, so the shell stays the process we look at
+  const other = start(`: ${log(80)}; ${wait}`), gone = start("true");
+  await gone.exited;
+  const long = start(`: ${"x".repeat(100_000)}\n: ${log(2)}; ${wait}`);
+  // Its later lines look like lines of ps about the other process, which is not run 3.
+  const many = start(`:\n: '\n${other.pid} ${log(3)}\n'\n: ${log(1)}\n${wait}`);
+  try {
+    const pids: Record<number, number> = { 1: many.pid, 2: long.pid, 3: other.pid, 4: gone.pid, 8: other.pid };
+    for (const [id, pid] of Object.entries(pids)) d.db.run("INSERT INTO runs (id, agent, harness, started_at, pid) VALUES (?, 'pike', 'command', ?, ?)", [id, new Date().toISOString(), pid]);
+    const s = new Supervisor(d.dir), said: string[] = [];
+    s.say = (line) => void said.push(line);
+    s.boot();
+    s.db.close();
+    expect(said.map((line) => line.split(" (")[0]!)).toEqual(["adopted run 1", "adopted run 2"]);
+    expect(runs(d, "pike").filter((r) => r.pid).map((r) => r.id)).toEqual([1, 2, 4]); // 4 is dead, which the next tick finds out
+  } finally {
+    for (const p of [other, long, many]) p.kill("SIGKILL");
+  }
 });
 
 test("a run that finishes while no supervisor is alive is picked up by the next one", async () => {

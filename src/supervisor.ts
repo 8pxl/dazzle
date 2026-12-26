@@ -110,10 +110,12 @@ export class Supervisor {
     // Agents call `dazzle`; make sure that resolves to this same build.
     writeAtomic(join(this.p.bin, "dazzle"), `#!/bin/sh\nexec ${selfArgv().map(shq).join(" ")} "$@"\n`, 0o755);
     // Re-adopt runs from before a restart. A recorded pid that now belongs to something else is not ours.
-    for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running' AND pid IS NOT NULL").all() as Run[]) {
-      if (!alive(r.pid!)) continue;
-      const cmd = Bun.spawnSync(["ps", "-ww", "-o", "command=", "-p", String(r.pid)]).stdout.toString();
-      if (cmd.includes(this.p.run(r.agent, r.id, "jsonl"))) this.say(`adopted run ${r.id} (${r.agent}, pid ${r.pid})`);
+    // One `ps` tells about all of them, a line for each, since starting one takes far longer than what it does.
+    const live = (this.db.query("SELECT * FROM runs WHERE status = 'running' AND pid IS NOT NULL").all() as Run[]).filter((r) => alive(r.pid!));
+    const ps = live.length ? Bun.spawnSync(["ps", "-ww", "-o", "pid=", "-o", "command=", "-p", live.map((r) => r.pid).join(",")]).stdout.toString() : "";
+    const lines = new Map(ps.split("\n").map((line) => [parseInt(line), line]));
+    for (const r of live) {
+      if (lines.get(r.pid!)?.includes(this.p.run(r.agent, r.id, "jsonl"))) this.say(`adopted run ${r.id} (${r.agent}, pid ${r.pid})`);
       else this.db.run("UPDATE runs SET pid = NULL WHERE id = ?", [r.id]);
     }
   }
