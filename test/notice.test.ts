@@ -12,9 +12,10 @@ afterAll(stopSupervisors);
 afterAll(cleanup);
 
 const SLOW = { DAZZLE_TICK_MS: "100000" };
-const took = async (p: Promise<unknown>) => {
+/** How long `f` takes, from before it is called: on a busy machine even starting a wait can take hundreds of ms. */
+const took = async (f: () => Promise<unknown>) => {
   const t0 = performance.now();
-  await p;
+  await f();
   return performance.now() - t0;
 };
 
@@ -53,7 +54,7 @@ test("a stop that arrives while the supervisor is starting is not left for its t
   const s = up(d, SLOW);
   while (!existsSync(paths(d.dir).pid)) await sleep(1);
   s.kill("SIGTERM");
-  expect(await took(s.exited)).toBeLessThan(50_000);
+  expect(await took(() => s.exited)).toBeLessThan(50_000);
   expect(s.exitCode).toBe(0); // it stopped by itself, not killed by the signal
 });
 
@@ -76,13 +77,13 @@ test("a wait ends on another process's write or a nudge, not on its own; writes 
   const write = (h: typeof db) => h.run("INSERT INTO meta (key, value) VALUES ('x', 1) ON CONFLICT DO UPDATE SET value = value + 1");
 
   write(mine);
-  expect(await took(changed(dir, mine, 600))).toBeGreaterThan(550);
+  expect(await took(() => changed(dir, mine, 600))).toBeGreaterThanOrEqual(600);
   setTimeout(() => write(db), 400);
-  expect(await took(changed(dir, mine, 100_000))).toBeLessThan(50_000);
+  expect(await took(() => changed(dir, mine, 100_000))).toBeLessThan(50_000);
   setTimeout(() => nudge(dir), 400);
-  expect(await took(changed(dir, mine, 100_000))).toBeLessThan(50_000);
+  expect(await took(() => changed(dir, mine, 100_000))).toBeLessThan(50_000);
   write(db); // between two waits
-  expect(await took(changed(dir, mine, 100_000))).toBeLessThan(50_000);
+  expect(await took(() => changed(dir, mine, 100_000))).toBeLessThan(50_000);
 
   let ends = 0;
   const writes = setInterval(() => write(db), 5);
@@ -96,7 +97,7 @@ test("without a folder to watch a wait lasts as long as it was given", async () 
   await changed(dir, db, 100);
   rmSync(paths(dir).state, { recursive: true });
   await changed(dir, db, 100); // the board reads differently, or not at all, from here on
-  const ms = await took(changed(dir, db, 500));
-  expect(ms).toBeGreaterThan(450);
+  const ms = await took(() => changed(dir, db, 500));
+  expect(ms).toBeGreaterThanOrEqual(500);
   expect(ms).toBeLessThan(50_000);
 });
