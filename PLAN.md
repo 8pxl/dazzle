@@ -93,6 +93,7 @@ dazzle carries on. Delete it and the dazzle is gone.
       runs/<id>.prompt # what the agent was told at the start of the run
       runs/<id>.jsonl  # full raw transcript of every run, readable by all agents
       runs/<id>.exit   # the run's exit code, written when its process ends
+      runs/<id>.slept  # empty, written by `dazzle sleep`: the harness may stop here
     supervisor/        # pid, lock.db, supervisor.log, generated service file
     backups/           # daily VACUUM INTO snapshots, keep 7
 ```
@@ -394,7 +395,7 @@ text = "Never add AI attribution: no Co-Authored-By trailers for Claude or any A
 
 ```ts
 interface Adapter {
-  command(o: { promptFile; sessionId?; model?; effort?; permissionMode?; command?; live? }): string;  // a shell command
+  command(o: { promptFile; sessionId?; model?; effort?; permissionMode?; command?; live?; slept? }): string;  // a shell command
   env?: Record<string, string>;   // extra environment for the run
   strip?: RegExp;                 // supervisor variables that must not leak into the run
   parse(line: string): { sessionId?; tokens?; usd?; sessionUsd?; text?; shown? } | null;  // one line of output
@@ -408,6 +409,13 @@ job and is the same for all of them: `sh -c '<command> > runs/<id>.jsonl 2>&1;
 echo $? > runs/<id>.exit'`, detached, in its own process group. Because the
 output and the exit code land in files, any later supervisor can tell how a run
 ended.
+
+**A run ends at `dazzle sleep`.** Left alone, Claude Code calls the model once
+more after it, only to say goodbye. The adapter passes a hook with `--settings`,
+on top of the human's own, that ends the turn once `runs/<id>.slept` exists. It
+starts only after commands with `dazzle sleep` in them. A turn ended by a hook
+skips `Stop` hooks, so if the human has one it does nothing. Then, or if it
+fails, the agent says goodbye and the run ends as it would anyway.
 
 **Messages pushed into a running agent (`push_messages`, Claude Code only; unset, it
 is on for Linux and off elsewhere, where nobody has tried it).** An adapter with
