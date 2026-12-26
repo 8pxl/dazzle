@@ -23,13 +23,15 @@ export function exportBoard(db: Database, f: Formula) {
 export function exportMarkdown(db: Database, f: Formula): string {
   const e = exportBoard(db, f);
   const out = [`# ${e.dazzle}`, "", `Exported ${fmtTime(e.exported_at)}.`, "", "## Goal", "", e.goal ?? "(none yet)", ""];
+  const inThread = Map.groupBy(e.messages, (m) => m.thread_id);
+  const tagged = Map.groupBy(e.tags, (t) => t.thread_id);
   const channels = [...new Set(e.messages.map((m) => m.channel))].sort((a, b) => Number(a === "log") - Number(b === "log") || a.localeCompare(b));
   for (const channel of channels) {
     out.push(`## ${channel}`, "");
     for (const root of e.messages.filter((m) => m.channel === channel && m.id === m.thread_id)) {
-      const tags = e.tags.filter((t) => t.thread_id === root.id).map((t) => t.tag);
+      const tags = (tagged.get(root.id) ?? []).map((t) => t.tag);
       const state = (root.state ? ` (${root.state === "claimed" ? `claimed by ${root.claimed_by}` : root.state})` : "") + (tags.length ? ` · tagged ${tags.join(", ")}` : "");
-      for (const m of e.messages.filter((x) => x.thread_id === root.id)) {
+      for (const m of inThread.get(root.id)!) {
         const head = `**${m.author}** · #${m.id} · ${fmtTime(m.created_at)}${m.id === root.id ? state : ""}`;
         const quote = m.id === root.id ? "" : "> ";
         out.push(`${quote}${head}`, `${quote}`, ...m.body.split("\n").map((l) => `${quote}${l}`), "");
