@@ -25,6 +25,10 @@ import { makeWorktree } from "./worktree";
 const TICK_MS = Number(process.env.DAZZLE_TICK_MS) || 2000;
 /** How long a run may keep going after `dazzle sleep` before it is stopped, and how late a live run's shell may be. */
 const GRACE_MS = Number(process.env.DAZZLE_GRACE_MS) || 30_000;
+/** The pause after a crash: it starts at the first, and doubles with each crash in a row up to the second. */
+const PAUSE_MS = 15_000, LONGEST_PAUSE_MS = 15 * 60_000;
+/** A usage limit said to lift later than this is not believed. The longest known is a month. */
+const FAR_MS = 32 * 24 * 60 * 60_000;
 
 /** How old a teammate's message is before it is pushed: `dazzle wait`, which looks every second, returns it first. */
 const WAIT_MS = 1500;
@@ -110,6 +114,8 @@ export class Supervisor {
   private late = new Map<number, number[]>(); // messages each run was shown after it had slept
   private over = new Map<number, number>(); // when we first saw each run end a turn; Infinity once rescued
   private minute = "";
+  private lifts = new Map<number, number>(); // when the usage limit that refuses a run lifts
+  private early = new Set<string>(); // agents whose last pause was cut short, to end as a limit lifts
 
   constructor(private dir: string) {
     this.p = paths(dir);
@@ -219,6 +225,9 @@ export class Supervisor {
       const e = parse(line);
       if (!e) continue;
       if (e.context !== undefined) context = e.context;
+      // If the model answers after all (on paid extra usage, say), the limit isn't what ends the run.
+      if (e.lifts !== undefined) this.lifts.set(r.id, e.lifts);
+      else if (e.context) this.lifts.delete(r.id);
       if (e.sessionId) this.db.run("UPDATE runs SET session_id = ? WHERE id = ?", [e.sessionId, r.id]);
       // A pushed message the agent has now been shown counts as read, by this run. Not one it was shown
       // after `dazzle sleep` came back: the agent has said goodbye, so it wakes the next run instead,
@@ -250,6 +259,24 @@ export class Supervisor {
     if (tokens !== undefined) this.db.run("UPDATE runs SET tokens = ? + iif(?, 0, coalesce(tokens, 0)) WHERE id = ?", [tokens, from === 0 ? 1 : 0, r.id]);
   }
 
+  /**
+   * The session a run resumes: that of the agent's run before it. None if the agent or the lead asked for a
+   * fresh one, or if that run never got a session (a failed resume lands here, and so falls back to a fresh start).
+   */
+  private resumes(agent: string, harness: string, before = Number.MAX_SAFE_INTEGER): string | undefined {
+    const last = this.db.query("SELECT session_id, fresh, harness FROM runs WHERE agent = ? AND id < ? ORDER BY id DESC LIMIT 1").get(agent, before) as Pick<Run, "session_id" | "fresh" | "harness"> | null;
+    return last && !last.fresh && last.harness === harness ? (last.session_id ?? undefined) : undefined;
+  }
+
+  /**
+   * Did a crashed run fail to resume its session, for example because the session's file is gone? It then never
+   * had one, so the next run starts fresh: this can't happen twice in a row. A harness that was killed or could
+   * not be run at all (exit codes from 126) says nothing about the session.
+   */
+  private lostSession(r: Run): boolean {
+    return !!r.exit_code && r.exit_code < 126 && !r.session_id && !!this.resumes(r.agent, r.harness, r.id);
+  }
+
   private reap(): void {
     for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running'").all() as Run[]) {
       this.ingest(r);
@@ -274,21 +301,33 @@ export class Supervisor {
       // A run that said goodbye with `dazzle sleep` ended well however its process exited.
       if (r.slept_at || (code === 0 && !unprompted)) {
         this.db.run("UPDATE runs SET status = 'ok', ended_at = ?, exit_code = ? WHERE id = ? AND status = 'running'", [now(), code, r.id]);
+        this.lifts.delete(r.id);
+        this.early.delete(r.agent);
         this.say(`run ${r.id} (${r.agent}) ended`);
         continue;
       }
       this.db.transaction(() => {
         this.db.run("UPDATE runs SET status = 'crashed', ended_at = ?, exit_code = ? WHERE id = ?", [now(), code, r.id]);
         // Nothing the run was woken for is lost: its wakes go back in the queue, after a growing pause.
-        const recent = this.db.query("SELECT status FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 8").all(r.agent) as { status: string }[];
+        // A lost session is not counted and needs no pause: the fresh start that follows shows whether the agent works.
+        const recent = this.db.query("SELECT * FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 16").all(r.agent) as Run[];
         const streak = recent.findIndex((x) => x.status !== "crashed");
-        const n = streak < 0 ? recent.length : streak;
-        const retryAt = new Date(Date.now() + Math.min(15_000 * 2 ** (n - 1), 15 * 60_000)).toISOString();
+        const n = this.lostSession(recent[0]!) ? 0 : recent.slice(0, streak < 0 ? undefined : streak).filter((x) => !this.lostSession(x)).length;
+        let pause = n && Math.min(PAUSE_MS * 2 ** (n - 1), LONGEST_PAUSE_MS);
+        // Refused by a usage limit, the agent tries again the moment it lifts. Until then it tries at the slowest
+        // pace: not faster, as each refused try leaves its prompt in the session, but not never, as a limit can be
+        // lifted early. No pause is cut short twice in a row, so a limit that always says "soon" can't make a loop.
+        const at = Date.now(), left = (this.lifts.get(r.id) ?? 0) - at, short = left < pause;
+        const known = left > 0 && left < FAR_MS && !(short && this.early.has(r.agent));
+        if (known) pause = Math.min(left, LONGEST_PAUSE_MS);
+        this.early[known && short ? "add" : "delete"](r.agent);
+        const retryAt = new Date(at + pause).toISOString();
         this.db.run("UPDATE wakes SET status = 'pending', run_id = NULL, due_at = ? WHERE run_id = ? AND status = 'taken'", [retryAt, r.id]);
         const lead = team(this.db).lead;
         const why = code === null ? "its process was killed" : code === 0 ? "it never got its prompt" : `exit code ${code}`;
         log(this.db, `${r.agent}'s run ${r.id} crashed (${why}). What woke it is queued again. See: dazzle transcript ${r.id}`, n === 1 && lead && lead !== r.agent ? [lead] : []);
       }).immediate();
+      this.lifts.delete(r.id);
       this.say(`run ${r.id} (${r.agent}) crashed`);
     }
   }
@@ -326,11 +365,9 @@ export class Supervisor {
     const adapter = ADAPTERS[conf.harness]!;
     const { id, wakes, sessionId } = this.db
       .transaction(() => {
-        // Stay alive by default: resume the last session unless the agent or the lead asked for a fresh one,
-        // or the last run never got a session (a failed resume lands here, and so falls back to a fresh start).
+        // Stay alive by default: resume the last session.
         // Read under the write lock, so a lead's `dazzle fresh` can't land between this and the new run.
-        const last = this.db.query("SELECT session_id, fresh, harness FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 1").get(a.name) as Pick<Run, "session_id" | "fresh" | "harness"> | null;
-        const sessionId = last && !last.fresh && last.harness === conf.harness ? (last.session_id ?? undefined) : undefined;
+        const sessionId = this.resumes(a.name, conf.harness);
         const id = Number(this.db.run("INSERT INTO runs (agent, harness, started_at) VALUES (?, ?, ?)", [a.name, conf.harness, now()]).lastInsertRowid);
         this.db.run("UPDATE wakes SET status = 'taken', run_id = ? WHERE agent = ? AND status = 'pending' AND due_at <= ?", [id, a.name, now()]);
         return { id, sessionId, wakes: this.db.query("SELECT id, reason, source_msg FROM wakes WHERE run_id = ?").all(id) as Wake[] };

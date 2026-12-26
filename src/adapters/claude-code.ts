@@ -78,6 +78,10 @@ export const claudeCode: Adapter = {
       const at = e.type === "user" && typeof e.timestamp === "string" ? e.timestamp : undefined;
       return text || context || at ? { text: text || undefined, context, at } : null;
     }
+    // Printed when a limit's state changes. `resetsAt` is in seconds.
+    if (e.type === "rate_limit_event") return { lifts: e.rate_limit_info?.status === "rejected" ? e.rate_limit_info.resetsAt * 1000 : 0 };
+    // A run that never began, such as a resume whose session is gone. The session it names is the missing one, not one to resume.
+    if (e.type === "result" && e.is_error && e.num_turns === 0) return { text: `(the run could not start) ${e.errors?.join("; ") ?? e.subtype}` };
     if (e.type === "result") {
       // total_cost_usd counts the whole session, earlier resumed runs included; usage is this turn's alone.
       const u = e.usage ?? {};

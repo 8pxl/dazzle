@@ -25,6 +25,11 @@ test("claude-code: session, cost and a readable transcript come out of its outpu
   const turn = (extra: string) => ADAPTERS["claude-code"]!.parse(`{"type":"assistant"${extra},"message":{"content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":3,"cache_creation_input_tokens":200,"cache_read_input_tokens":84000,"output_tokens":9}}}`);
   expect(turn("")).toEqual({ text: "hi", context: 84203 });
   expect(turn(`,"parent_tool_use_id":"t9"`)).toEqual({ text: "hi", context: undefined });
+  // Printed by v2.1.358, run against a fake API: a limit that is reached, and a resume whose session is gone. The second names a session that isn't there.
+  const parse = ADAPTERS["claude-code"]!.parse;
+  expect(parse(`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1798213340,"rateLimitType":"five_hour","overageStatus":"rejected","isUsingOverage":false},"session_id":"14f0563e"}`)).toEqual({ lifts: 1798213340_000 });
+  expect(parsed[1]).toEqual({ lifts: 0 });
+  expect(parse(`{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"session_id":"11111111-2222","total_cost_usd":0,"usage":{},"errors":["No conversation found with session ID: 11111111-2222"]}`)).toEqual({ text: "(the run could not start) No conversation found with session ID: 11111111-2222" });
   // Anything that isn't JSON (a crash message on stderr, say) is kept as it is.
   expect(ADAPTERS["claude-code"]!.parse("Error: No conversation found with session ID x")).toEqual({ text: "Error: No conversation found with session ID x" });
 });

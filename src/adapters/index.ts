@@ -13,7 +13,8 @@ export type Start = { promptFile: string; sessionId?: string; model?: string; ef
 /** `shown` is a pushed message's ID, once the harness has put it in front of the agent. */
 /** `over`: this line ends a turn. */
 /** `at` is when a command's output came back, on the lines that say so. */
-export type Parsed = { sessionId?: string; tokens?: number; usd?: number; sessionUsd?: number; context?: number; text?: string; shown?: number; over?: true; at?: string };
+/** `lifts` is when a usage limit that now refuses the agent lifts, in ms since 1970, as the harness gave it: check it. 0 if none does. */
+export type Parsed = { sessionId?: string; tokens?: number; usd?: number; sessionUsd?: number; context?: number; text?: string; shown?: number; over?: true; at?: string; lifts?: number };
 
 export type Adapter = {
   /** A shell command that runs the harness to completion. The prompt is in `promptFile`. */
