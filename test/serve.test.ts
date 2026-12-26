@@ -129,6 +129,21 @@ test("lists get one line of each message, and the log only when asked, from the 
   expect((await log(all.at(-1).id)).map((m) => m.body)).toEqual(["one more"]);
 });
 
+test("threads fetched ahead of a tap: only the messages the page lacks, no long thread, and nothing is marked as seen", async () => {
+  const { d, url, state } = await open();
+  const one = says("pike", "one", d).id, huge = says("pike", "x".repeat(1_000_000), d).id, two = board.post(d.db, { name: "pike", human: false }, { kind: "question", body: "two?" }).id;
+  const reply = board.post(d.db, { name: "pike", human: false }, { replyTo: one, body: "more" }).id;
+  const ahead = async (ask: string) => ((await (await fetch(`${url}/api/ahead?threads=${ask}`)).json()) as any[]).map((m) => m.id);
+  const all = `${one}-0,${huge}-0,${two}-0`;
+  expect(await ahead(all)).toEqual([one, reply, two]);
+  expect(await ahead(`${one}-${one},${two}-${two},999-0,x,`)).toEqual([reply]);
+  expect((await state()).inbox.map((m: any) => m.new)).toEqual([true]);
+
+  for (let i = 0; i < 3; i++) says("pike", "y".repeat(30_000), d); // each short enough, all together not
+  const ids = (await state()).threads.slice(-3).map((t: any) => t.id);
+  expect(await ahead(ids.map((id: number) => `${id}-0`).join())).toEqual(ids.slice(0, 2));
+});
+
 test("answers are gzipped only for a client that takes gzip, and hold the same", async () => {
   const { d, url } = await open();
   for (let i = 0; i < 20; i++) says("pike", `thread ${i}`, d);
