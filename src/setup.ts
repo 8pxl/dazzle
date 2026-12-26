@@ -5,7 +5,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { type Agent, hire } from "./agents";
 import { log, team } from "./board";
-import { getMeta, openDb, setMeta } from "./db";
+import { closeDb, getMeta, openDb, setMeta } from "./db";
 import { fail, paths, register, writeAtomic } from "./dir";
 import { type Formula, parseFormula, validName } from "./formula";
 import { TEMPLATES } from "./templates";
@@ -68,7 +68,7 @@ export async function init(cwd: string, o: { template?: string; from?: string })
     writeAtomic(paths(dir).secret, randomBytes(24).toString("hex"), 0o600);
     const db = openDb(paths(dir).db);
     const did = apply(db, dir);
-    db.close();
+    closeDb(db);
     register(dir);
     return { dir, did, cloned };
   } catch (e) {

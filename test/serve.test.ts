@@ -1,6 +1,6 @@
 // `dazzle serve`: what the page is given, and who is allowed to write through it.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { appendFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as board from "../src/board";
 import { paths } from "../src/dir";
@@ -313,6 +313,21 @@ test("writes act as the human: post, reply, resolve with a note, archive, mark s
   expect(moved.state.inbox.map((m: any) => [m.id, m.update])).toEqual([[ask, true]]);
   expect(moved.thread[0].for_human).toBe("update");
   expect((await send("/api/kind", { id: ask, kind: "spam" })).status).toBe(400);
+});
+
+if (process.platform === "linux") test("the page is told a write is saved only once it is synced, and hears of a sync that failed", async () => {
+  const { d, send } = await open();
+  const failed = `${paths(d.dir).db}-wal-unsynced`; // while it is there, a sync empties the WAL and removes it
+  writeFileSync(failed, "");
+  const all = await Promise.all(["one", "two", "three"].map((body) => send("/api/post", { body })));
+  expect(all.map((r) => r.status)).toEqual([200, 200, 200]);
+  expect(existsSync(failed)).toBe(false);
+  mkdirSync(failed); // it can't be removed, as on a disk that goes on failing
+  const lost = await send("/api/post", { body: "four" });
+  expect(lost.status).toBe(500);
+  expect(((await lost.json()) as any).error).toContain("the disk failed to save the board");
+  rmdirSync(failed);
+  expect((await send("/api/post", { body: "five" })).status).toBe(200);
 });
 
 test("search takes the page's filters and marks the matches", async () => {

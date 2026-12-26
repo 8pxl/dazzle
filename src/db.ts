@@ -1,6 +1,6 @@
 // Opening board.db: pragmas, forward-only migrations, the search index, and the read-only handle for `dazzle sql`.
 import { Database } from "bun:sqlite";
-import { mkdirSync } from "node:fs";
+import { existsSync, fdatasync, fdatasyncSync, fsyncSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 const MIGRATIONS = [
@@ -95,16 +95,89 @@ const BUSY_MS = 30_000;
 // Every board this process has opened is closed as it exits, however it ends. Bun (since 1.4.0) flushes
 // a database still open at exit to disk and empties its WAL, holding the write lock meanwhile, even
 // when all this process did was read (oven-sh/bun#49734). Closed first, it leaves that to SQLite, which
-// moves the WAL into the board every 1000 pages and when the last process closes it. Each write is
-// synced once instead, as it is made (synchronous = FULL), so a post is on disk before anyone is told so.
+// moves the WAL into the board every 1000 pages and when the last process closes it.
 const opened = new Set<Database>();
-process.on("exit", () => {
+process.on("exit", (code) => {
   for (const db of opened) {
     try {
-      db.close(); // closing twice is harmless
-    } catch {} // what was written is already safe, and the command's own error matters more
+      closeDb(db); // closing twice is harmless
+    } catch (e) {
+      if (!code) console.error(`error: ${(e as Error).message}`); // else the command's own error matters more
+      process.exitCode = code || 1;
+    }
   }
 });
+
+// A commit doesn't wait for the disk (synchronous = NORMAL), since it would hold the write lock meanwhile
+// and one slow sync would stop everyone. Whoever wrote syncs the WAL afterwards, before telling anyone of
+// the write. SQLite never deletes the WAL of an open board, and starts it over only once all of it is on
+// disk in the board itself. The WAL is opened for this before the first write, because Linux reports a
+// failed write only to those who had the file open.
+// Only on Linux: on macOS, Bun uses Apple's SQLite, which may sync more firmly than Bun can, so there
+// every commit goes on waiting for the disk (synchronous = FULL).
+type Wal = { file: string; fd: number; done: number; last: Promise<void> }; // done: changes(db) at the last sync
+const wals = new Map<Database, Wal>();
+
+/** How many rows this handle has changed. */
+const changes = (db: Database) => (db.query("SELECT total_changes() AS n").get() as { n: number }).n;
+
+/** Put what was written through this handle on disk. Call it before telling anyone of a write; without one it does nothing. */
+export function sync(db: Database): void {
+  const w = wals.get(db), n = w && changes(db);
+  if (!w || n === w.done) return;
+  let err: unknown;
+  try {
+    fdatasyncSync(w.fd);
+  } catch (e) {
+    err = e;
+  }
+  settle(db, w, n!, err);
+}
+
+/** The same without standing still, for the page server. One at a time: a write made while one waits its turn shares its sync. */
+export function synced(db: Database): Promise<void> {
+  const w = wals.get(db);
+  if (!w) return Promise.resolve();
+  const mine = w.last.then(async () => {
+    const n = changes(db);
+    if (n !== w.done) settle(db, w, n, await new Promise((done) => fdatasync(w.fd, done)));
+  });
+  w.last = mine.catch(() => {});
+  return mine;
+}
+
+/** Close a board, with what was written to it on disk. */
+export function closeDb(db: Database): void {
+  try {
+    sync(db);
+  } finally {
+    wals.delete(db);
+    db.close();
+  }
+}
+
+/**
+ * After a sync. Linux may drop what it failed to write and then call the next sync a success, so a failure
+ * is noted in a file beside the board. While that is there no sync counts until SQLite has moved the whole
+ * WAL into the board and emptied it.
+ */
+function settle(db: Database, w: Wal, n: number, err: unknown): void {
+  const failed = `${w.file}-unsynced`;
+  try {
+    if (err) throw err;
+    if (existsSync(failed)) {
+      if ((db.query("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number }).busy) throw new Error("the board is busy");
+      fsyncSync(w.fd);
+      rmSync(failed);
+    }
+  } catch (e) {
+    try {
+      writeFileSync(failed, "");
+    } catch {}
+    throw new Error(`what this wrote is on the board, so don't send it again, but the disk failed to save it and a power cut could lose it (${(e as Error).message})`);
+  }
+  w.done = n;
+}
 
 export function openDb(path: string, opts: { readonly?: boolean } = {}): Database {
   if (opts.readonly) {
@@ -125,6 +198,13 @@ export function openDb(path: string, opts: { readonly?: boolean } = {}): Databas
     else db.transaction(() => version() === i && db.exec(`${MIGRATIONS[i]!}; PRAGMA user_version = ${i + 1}`)).immediate();
   }
   ensureIndex(db);
+  if (process.platform !== "linux") return db;
+  try {
+    // SQLite names the file a link leads to. We must not open the board itself: closing it would drop SQLite's locks.
+    const file = `${(db.query("PRAGMA database_list").get() as { file: string }).file}-wal`;
+    wals.set(db, { file, fd: openSync(file, "r"), done: changes(db), last: Promise.resolve() });
+    db.exec("PRAGMA synchronous = NORMAL");
+  } catch {} // no WAL to be had, so every commit goes on waiting for the disk
   return db;
 }
 

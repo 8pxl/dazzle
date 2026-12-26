@@ -261,3 +261,27 @@ test("a command leaves the WAL to SQLite however it ends, instead of flushing it
   }
   expect(d.db.query("SELECT count(*) AS n FROM messages WHERE body = 'one'").get()).toEqual({ n: 1 });
 });
+
+if (process.platform === "linux") test("a command that wrote syncs before it says so, a read syncs nothing, and a failed sync is an error", async () => {
+  const d = await mk({ agents: ["pike"] });
+  // While this file is there, a sync empties the WAL and removes it: that shows which commands sync.
+  const failed = `${paths(d.dir).db}-wal-unsynced`;
+  const id = board.post(d.db, { name: "kei", human: true }, { body: "@pike look" }).id;
+  d.db.run("INSERT INTO runs (agent, harness, started_at) VALUES ('pike', 'command', ?)", [new Date().toISOString()]);
+  const syncs = async (args: string[]) => {
+    writeFileSync(failed, "");
+    expect((await dz(d, args, { as: "pike" })).code).toBe(0);
+    return !existsSync(failed);
+  };
+  for (const args of [["wait"], ["read"], ["claim", String(id)], ["post", "hi", "--id"], ["sleep", "bye"]]) expect([args[0], await syncs(args)]).toEqual([args[0], true]);
+  await dz(d, ["read"], { as: "pike" });
+  for (const args of [["read"], ["whoami"]]) expect([args[0], await syncs(args)]).toEqual([args[0], false]);
+
+  rmSync(failed, { force: true });
+  mkdirSync(failed); // it can't be removed, as on a disk that goes on failing
+  const r = await dz(d, ["post", "lost?"]);
+  expect([r.code, r.out]).toEqual([1, ""]);
+  expect(r.err).toContain("on the board, so don't send it again");
+  expect((await dz(d, ["read"], { as: "pike" })).code).toBe(1); // it moved a read position
+  expect((await dz(d, ["whoami"], { as: "pike" })).code).toBe(0);
+});
