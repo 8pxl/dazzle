@@ -90,6 +90,19 @@ const alive = (pid: number) => {
 };
 
 /**
+ * The system's own name for the time since the machine last started, or "" if it gives none. Unlike an
+ * uptime it needs no clock, which is often wrong just after a start, and it stays the same after a suspend.
+ */
+const machineStart = (): string => {
+  try {
+    if (process.platform === "darwin") return Bun.spawnSync(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"]).stdout.toString().trim();
+    return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+  } catch {
+    return "";
+  }
+};
+
+/**
  * Is a supervisor running for this dazzle? The lock is an exclusive SQLite transaction it holds
  * for life. This probe only tries to read, which that lock refuses, so a probe can never be the
  * reason a supervisor fails to take the lock.
@@ -133,6 +146,7 @@ export class Supervisor {
   private minute = "";
   private lifts = new Map<number, number>(); // when the usage limit that refuses a run lifts
   private early = new Set<string>(); // agents whose last pause was cut short, to end as a limit lifts
+  private cut = new Set<number>(); // runs the machine went down under, which are not counted as crashes
 
   constructor(private dir: string) {
     this.p = paths(dir);
@@ -162,6 +176,11 @@ export class Supervisor {
       if (lines.get(r.pid!)?.includes(this.p.run(r.agent, r.id, "jsonl"))) this.say(`adopted run ${r.id} (${r.agent}, pid ${r.pid})`);
       else this.db.run("UPDATE runs SET pid = NULL WHERE id = ?", [r.id]);
     }
+    // If the machine has started again since a supervisor last did, that is what ended the runs that are gone.
+    const start = machineStart(), before = getMeta(this.db, "machine_start");
+    if (start && before && start !== before)
+      for (const r of this.db.query("SELECT id, pid FROM runs WHERE status = 'running'").all() as Run[]) if (!r.pid || !alive(r.pid)) this.cut.add(r.id);
+    if (start !== before) setMeta(this.db, "machine_start", start);
   }
 
   tick(): void {
@@ -331,8 +350,12 @@ export class Supervisor {
         // A lost session is not counted and needs no pause: the fresh start that follows shows whether the agent works.
         const recent = this.db.query("SELECT * FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 16").all(r.agent) as Run[];
         const streak = recent.findIndex((x) => x.status !== "crashed");
-        const n = this.lostSession(recent[0]!) ? 0 : recent.slice(0, streak < 0 ? undefined : streak).filter((x) => !this.lostSession(x)).length;
-        let pause = n && Math.min(PAUSE_MS * 2 ** (n - 1), LONGEST_PAUSE_MS);
+        const crashes = this.lostSession(recent[0]!) ? [] : recent.slice(0, streak < 0 ? undefined : streak).filter((x) => !this.lostSession(x)), n = crashes.length;
+        // The machine went down under it, which is not the agent's doing: it is not counted either. Unless it is the
+        // second crash in a row, as an agent may be what brings the machine down.
+        if (n > 1 || code !== null) this.cut.delete(r.id);
+        const counted = crashes.filter((x) => !this.cut.has(x.id)).length;
+        let pause = counted && Math.min(PAUSE_MS * 2 ** (counted - 1), LONGEST_PAUSE_MS);
         // Refused by a usage limit, the agent tries again the moment it lifts. Until then it tries at the slowest
         // pace: not faster, as each refused try leaves its prompt in the session, but not never, as a limit can be
         // lifted early. No pause is cut short twice in a row, so a limit that always says "soon" can't make a loop.
