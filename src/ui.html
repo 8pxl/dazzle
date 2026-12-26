@@ -615,8 +615,9 @@ async function fetchPage(path) {
   const rev = S.rev, before = pages.get(path), had = (before || {}).data || {}, out = had.live || had; // an agent's page has its run's output in `live`
   let data;
   try {
-    const res = await fetch(out.have ? `${path}?have=${out.have}` : path, { signal: AbortSignal.timeout(20000) });
+    const res = await fetch(out.have || had.parts ? `${path}?have=${out.have || ""}&parts=${Object.values(had.parts || {})}` : path, { signal: AbortSignal.timeout(20000) });
     data = await res.json();
+    for (const k in data.parts) if (!(k in data)) data[k] = had[k]; // left out, because this page named the one it has
     if (!res.ok) data = { error: data.error || "Not found." };
     else if (data.live) data.live = joined(out, data.live);
     else if (data.run) data = joined(out, data);
