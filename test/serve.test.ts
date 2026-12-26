@@ -657,7 +657,7 @@ test("an agent's page is sent only the parts that changed, and holds what a full
   const to = (at: string) => async (path: string) => Response.json((sent = await (await fetch(at + path)).json()));
   let line: (path: string) => Promise<Response> = to(url);
   const source = readFileSync(join(import.meta.dir, "..", "src", "ui.html"), "utf8").match(/^const pages = new Map[\s\S]*?^async function fetchPage\([\s\S]*?^}/m)![0];
-  const { pages, fetchPage } = new Function("S", "route", "draw", "fetch", `${source}; return { pages, fetchPage }`)({}, () => ({}), () => {}, (path: string) => line(path)) as { pages: Map<string, any>; fetchPage: (path: string) => Promise<void> };
+  const { pages, fetchPage } = new Function("S", "route", "draw", "ask", `${source}; return { pages, fetchPage }`)({}, () => ({}), () => {}, async (path: string) => { const res = await line(path); return { ok: res.ok, data: await res.json() }; }) as { pages: Map<string, any>; fetchPage: (path: string) => Promise<void> };
   /** The page now holds what a full answer gives. */
   const same = async (path: string) => {
     const { live: { from: _, ...live }, parts: _names, ...page } = pages.get(path).data, { parts: _same, ...full } = (await (await fetch(url + path)).json()) as any;
