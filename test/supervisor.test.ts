@@ -4,7 +4,9 @@ import { afterAll, expect, setDefaultTimeout, test as serial } from "bun:test";
 import { Database } from "bun:sqlite";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { freemem, totalmem } from "node:os";
 import { join } from "node:path";
+import { TESTED } from "../src/adapters/claude-code";
 import { roster } from "../src/agents";
 import { log, post } from "../src/board";
 import { paths, shq } from "../src/dir";
@@ -579,6 +581,7 @@ wait`,
   expect(d.db.query("SELECT body FROM messages WHERE body LIKE ?").get(`pike's run ${r3.id} crashed (its process was killed)%`)).toBeTruthy();
   expect(Bun.spawnSync(["pgrep", "-f", paths(d.dir).run("pike", r3.id, "fifo")]).stdout.toString()).toBe("");
   expect(existsSync(paths(d.dir).run("pike", r3.id, "fifo"))).toBe(false);
+  writeFileSync(flag("finish"), ""); // the supervisor tries again while other tests still run, and that run must end too
 });
 
 test("a live run ends, and loses nothing, when a part of its shell is broken", async () => {
@@ -639,4 +642,120 @@ test("a live run's shell never cuts a message short, and leaves nothing behind h
   expect(["0 0", "1 200001"]).toContain(long.out.replace("done", "").trim().replace(/\s+/g, " "));
   // A harness that is missing, or gone before it read its prompt, is a race with everything that feeds it.
   for (let i = 0; i < 6; i++) expect((await live(`gone${i}`, i % 2 ? "no-such-harness" : "false", "prompt\n")).code).toBe(i % 2 ? "127" : "1");
+});
+
+// With little memory to spare there are no standbys.
+const standbyTest = test.skipIf(freemem() < totalmem() / 3);
+
+async function withStandbys() {
+  const d = await mk({
+    toml: `[dazzle]\nname = "t"\nhuman = "kei"\n[defaults]\nharness = "claude-code"\nworkspace = "shared"\npush_messages = true\n[lead]\nharness = "command"\ncommand = "true"\n`,
+    agents: ["pike", "ana", "bo", "cy"],
+  });
+  // Like the real one: answers a control request, says nothing until its prompt, and ends well and silently if it gets none.
+  // With a file named `broken` it fails on a prompt that comes after a control request.
+  const bin = join(d.root, "bin"), conf = join(d.root, "conf"), sessions = join(conf, "projects", d.root.replace(/[^a-zA-Z0-9]/g, "-"));
+  mkdirSync(bin);
+  mkdirSync(sessions, { recursive: true });
+  writeFileSync(
+    join(bin, "claude"),
+    `#!/bin/sh
+[ "$1" = --version ] && echo "${TESTED[0]} (Claude Code)" && exit
+while IFS= read -r line; do case "$line" in
+  *control_request*) asked=1; echo '{"type":"note"}' >> "${sessions}/s1.jsonl"; echo '{"type":"control_response"}';;
+  *) [ "$asked" ] && [ -e "${conf}/broken" ] && exit 3
+    echo '{"type":"system","subtype":"init","session_id":"s1"}'
+    echo '{"type":"assistant","message":{"content":[],"usage":{"input_tokens":9}}}'
+    echo "{\\"uuid\\":\\"$$\\"}" >> "${sessions}/s1.jsonl"
+    dazzle post -c general "run $DAZZLE_RUN by $$" >/dev/null
+    echo '{"type":"result","subtype":"success","total_cost_usd":0.01,"session_id":"s1","usage":{}}';;
+esac; done`,
+    { mode: 0o755 },
+  );
+  const start = () => up(d, { PATH: `${bin}:${process.env.PATH}`, CLAUDE_CONFIG_DIR: conf });
+  const file = (id: number, ext: string) => paths(d.dir).run("pike", id, ext);
+  const standby = (id: number) => until(() => existsSync(file(id, "jsonl")) && readFileSync(file(id, "jsonl"), "utf8").includes("control_response"), `standby ${id}`);
+  const gone = (id: number) => until(() => !Bun.spawnSync(["pgrep", "-f", file(id, "jsonl")]).stdout.length && !existsSync(file(id, "stdin")), `standby ${id} to end`);
+  const wake = async (n: number) => (says("quagga", "@pike go on", d), (await done(d, "pike", n)).at(-1)!);
+  return { d, conf, sessions, start, file, standby, gone, wake };
+}
+
+standbyTest("a standby takes over an agent's next wake, unseen until then, and is never used once anything it read has changed", async () => {
+  const { d, conf, sessions, start, file, standby, gone, wake } = await withStandbys();
+  const sup = start();
+  expect((await wake(1)).id).toBe(1);
+
+  // Unused, it is no run. Used, it is an ordinary one, with the number it was started with.
+  await standby(2);
+  expect(runs(d, "pike").length).toBe(1);
+  expect(roster(d.db).find((r) => r.name === "pike")).toMatchObject({ run: null, runs: 1 });
+  expect((await dz(d, ["transcript", "2"])).err).toContain("no run with ID 2");
+  expect(await wake(2)).toMatchObject({ id: 2, status: "ok", exit_code: 0, session_id: "s1" });
+  expect(d.db.query("SELECT run_id FROM messages WHERE body LIKE 'run 2 by %'").get()).toEqual({ run_id: 2 });
+
+  // The next supervisor clears away what one that was killed has left.
+  await standby(3);
+  sup.kill("SIGKILL");
+  await sup.exited;
+  start();
+  await gone(3);
+  expect((await wake(3)).id).toBe(4);
+
+  // Frozen, a setting changed, a turn added to the session by hand, a cleared session: a new process, and its number is skipped.
+  const changes = [
+    () => Bun.spawnSync(["pkill", "-STOP", "-f", file(5, "slept")]),
+    () => writeFileSync(join(conf, "settings.json"), "{}"),
+    () => writeFileSync(join(sessions, "s1.jsonl"), `{"uuid":"by-hand"}\n`, { flag: "a" }),
+    () => dz(d, ["fresh", "pike", "start over"]),
+  ];
+  for (const [i, change] of changes.entries()) {
+    await standby(5 + 2 * i);
+    await change();
+    expect((await wake(4 + i)).id).toBe(6 + 2 * i);
+    await gone(5 + 2 * i);
+  }
+
+  // Nothing is left when dazzle is paused, or the agent retired.
+  await standby(13);
+  writeFileSync(paths(d.dir).paused, "");
+  await gone(13);
+  rmSync(paths(d.dir).paused);
+  expect((await wake(8)).id).toBe(14);
+  await standby(15);
+  await dz(d, ["retire", "pike", "done"]);
+  await gone(15);
+  expect(runs(d, "pike").every((r) => r.status === "ok")).toBe(true);
+});
+
+standbyTest("a standby that fails its run is the last, and no more than three wait", async () => {
+  const { d, conf, start, standby, gone, wake } = await withStandbys();
+  // A new process does the failed run's work at once, in the same session, and only that one.
+  writeFileSync(join(conf, "broken"), "");
+  start();
+  await wake(1);
+  await standby(2);
+  await wake(2);
+  await wake(3);
+  const all = runs(d, "pike"), log = readFileSync(paths(d.dir).log, "utf8");
+  expect(all.map((r) => r.id)).not.toContain(2);
+  expect(all).toMatchObject([{ status: "ok" }, { status: "ok", session_id: "s1" }, { status: "ok", session_id: "s1" }]);
+  expect(log).toContain(`run ${all[1]!.id} (pike) started, resuming its session: mention`);
+  expect(log.split("no more standbys").length).toBe(2);
+  expect(d.db.query("SELECT count(*) AS n FROM messages WHERE body LIKE 'run % by %'").get()).toEqual({ n: 3 });
+  await dz(d, ["down"]);
+
+  // At most three wait, the newest, until the supervisor stops.
+  start();
+  const oldest = (await wake(4)).id + 1;
+  await standby(oldest);
+  const waiting = () => (d.db.query("SELECT substr(key, 9) AS a FROM meta WHERE key LIKE 'standby:%' ORDER BY key").all() as { a: string }[]).map((r) => r.a).join(" ");
+  for (const a of ["ana", "bo", "cy"]) {
+    says("quagga", `@${a} go on`, d);
+    await done(d, a);
+    await until(() => waiting().includes(a), `${a}'s standby`);
+  }
+  expect(waiting()).toBe("ana bo cy");
+  await gone(oldest);
+  await dz(d, ["down"]);
+  expect(waiting()).toBe("");
 });

@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ADAPTERS } from "../src/adapters";
+import { TESTED } from "../src/adapters/claude-code";
 
 // Lines in the shape `claude -p --output-format stream-json --verbose` printed on 2026-12-24 (v2.1.354).
 const CLAUDE = [
@@ -58,6 +59,35 @@ test("claude-code: the hook that ends a run at `dazzle sleep` stops only a run t
   writeFileSync(join(claude, "settings.local.json"), `{"hooks":{"Stop":[]}}`);
   expect(run().stdout.toString()).toBe("");
   expect(run().exitCode).toBe(0);
+  rmSync(root, { recursive: true });
+});
+
+test("claude-code: what a process reads at its start is one fingerprint, and a hook on a session's start or another version rules a standby out", () => {
+  const root = mkdtempSync(join(tmpdir(), "dazzle-ahead-")), cwd = join(root, "a", "b"), conf = join(root, "conf"), session = join(conf, "projects", realpathSync(root).replace(/[^a-zA-Z0-9]/g, "-") + "-a-b");
+  for (const d of [cwd, session, join(conf, "agents")]) mkdirSync(d, { recursive: true });
+  const write = (f: string, text: string) => writeFileSync(f, text), reads = () => ADAPTERS["claude-code"]!.ahead!.reads(cwd, "s1", { PATH: root, CLAUDE_CONFIG_DIR: conf });
+  const claude = (version: string) => writeFileSync(join(root, "claude"), `#!/bin/sh\necho "${version} (Claude Code)"`, { mode: 0o755 });
+  claude(TESTED[0]!);
+  expect(reads).toThrow(); // no session to resume
+  write(join(session, "s1.jsonl"), '{"uuid":"1"}\n');
+  let last = reads();
+  // What Claude Code writes there itself is no change.
+  writeFileSync(join(session, "s1.jsonl"), '{"type":"title"}\n', { flag: "a" });
+  write(join(conf, "history.jsonl"), "x");
+  expect(reads()).toBe(last);
+  const edits: [string, string][] = [[session, "s1.jsonl"], [conf, "settings.json"], [join(conf, "agents"), "x.md"], [root, "CLAUDE.md"], [cwd, ".mcp.json"]];
+  for (const [dir, name] of edits) {
+    write(join(dir, name), '{"uuid":"2"}');
+    expect(reads()).not.toBe(last);
+    last = reads();
+  }
+  write(join(conf, "settings.json"), '{"hooks":{"SessionStart":[]}}');
+  expect(reads).toThrow("hook");
+  rmSync(join(conf, "settings.json"));
+  claude(`${TESTED[0]} `);
+  expect(reads()).not.toBe(last);
+  claude("9.9.9");
+  expect(reads).toThrow("not been tested with Claude Code 9.9.9");
   rmSync(root, { recursive: true });
 });
 

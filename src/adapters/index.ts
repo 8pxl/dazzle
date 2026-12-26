@@ -30,6 +30,12 @@ export type Adapter = {
    * input, and `done` is a `grep -E` pattern for the output line that ends the run's turn.
    */
   push?: { line(text: string): string; done: string };
+  /**
+   * For a harness with `push` that does its slow start before it reads its input. It answers the line `ask` with output
+   * that has `answer` in it, once it has started, and does nothing else. `reads` differs once anything has changed that
+   * it reads at its start, and throws if that can't be told or if nothing may be started ahead.
+   */
+  ahead?: { ask: string; answer: string; reads(cwd: string, sessionId: string, env: Record<string, string>): string };
 };
 
 export const ADAPTERS: Record<string, Adapter> = { "claude-code": claudeCode, codex, command };
