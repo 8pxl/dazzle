@@ -38,7 +38,7 @@ text = "Never add AI attribution: no Co-Authored-By trailers for Claude or any A
 text = "Small modules, plain functions, no option nobody asked for. Read PLAN.md section 0 before adding anything."
 
 [[rule]]
-text = "This machine has four cores and is shared with other work. Several test runs at once make each one many times slower and make timing tests fail. Run the whole suite and the type check only through the machine-wide lock, as `flock /tmp/dazzle-check.lock bun run test` (two test files at a time) and `flock /tmp/dazzle-check.lock bunx tsc --noEmit`, so one runs at a time and the rest wait their turn. While still changing code, run only the test file you are working on, also through the lock. A change to documents outside src/guide needs no test run."
+text = "This machine has four cores and is shared with other work. Several test runs at once make each one many times slower and make timing tests fail. Run the whole suite and the type check only through the machine-wide lock, as `flock /tmp/dazzle-check.lock bun run test` (two test files at a time) and `flock /tmp/dazzle-check.lock bun check`, so one runs at a time and the rest wait their turn. While still changing code, run only the test file you are working on, also through the lock. A change to documents outside src/guide needs no test run."
 
 [[rule]]
 text = "Never start a real supervisor or install a service from this repository's own .dazzle/. Tests use throwaway dazzles in temp folders, as test/helpers.ts does."

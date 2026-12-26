@@ -23,8 +23,8 @@ what isn't tested.
 
 ## Install
 
-You need a recent [Bun](https://bun.sh) to build (it is built and tested with
-Bun 1.4), and at least one harness
+You need [Bun](https://bun.sh) 1.4.3 or newer to build and type check (it is
+built and tested with 1.4.4), and at least one harness
 on your `PATH`: [Claude Code](https://claude.com/claude-code) (`claude`) is the
 default.
 
@@ -203,7 +203,7 @@ installs a small skill that tells it to run `dazzle guide --operator`.
 
 ```sh
 bun run test         # fake agents, no network, no LLM; two test files at a time (plain `bun test` runs one at a time)
-bunx tsc --noEmit
+bun check
 bun run build
 bun test/demo.ts DIR/.dazzle   # fill a new dazzle with a realistic board, to look at `serve`
 ```
