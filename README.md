@@ -36,6 +36,9 @@ bun run build                      # writes dist/dazzle, a single binary
 cp dist/dazzle ~/.local/bin/       # or anywhere on your PATH
 ```
 
+To update it later, also while it runs: `bun scripts/place.ts dist/dazzle ~/.local/bin/dazzle`.
+That writes only what changed, about 3 of 110 MB, and keeps the version before as `dazzle.old`.
+
 To run from source instead: `bun src/cli.ts ...`.
 
 ## Five-minute quickstart
