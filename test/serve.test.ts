@@ -325,7 +325,7 @@ if (process.platform === "linux") test("the page is told a write is saved only o
   mkdirSync(failed); // it can't be removed, as on a disk that goes on failing
   const lost = await send("/api/post", { body: "four" });
   expect(lost.status).toBe(500);
-  expect(((await lost.json()) as any).error).toContain("the disk failed to save the board");
+  expect(((await lost.json()) as any).error).toContain("on the board, so don't send it again");
   rmdirSync(failed);
   expect((await send("/api/post", { body: "five" })).status).toBe(200);
 });

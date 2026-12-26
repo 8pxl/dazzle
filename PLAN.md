@@ -473,10 +473,11 @@ it. A crash requeues wakes as for any run.
   takes the write lock as it begins.
 - A command's or the web app's write is on disk before it is reported, and a read syncs nothing.
   On Linux the commit itself doesn't wait for the disk (`synchronous = NORMAL`): the WAL is synced
-  after it, once the write lock is free, so one slow sync holds up nobody else. Others can see a
-  write in that moment, so a power cut can take back what an agent has already read, never what its
-  writer was told is saved. A sync that fails is an error, and until the whole WAL has been moved into
-  the board (`board.db-wal-unsynced` marks it) no later write is reported as saved. On macOS the
+  after it, once the write lock is free, so one slow sync holds up nobody else. An agent shown a new
+  message syncs it too, since its read position moves. A search, the page or a starting run can show a
+  write a moment before it is on disk, so a power cut can take that back, never what its writer was
+  told is saved. A sync that fails is an error, and until the whole WAL has been moved into the board
+  (`board.db-wal-unsynced` marks it) no later write is reported as saved. On macOS the
   commit waits (`FULL`). The supervisor's own notes wait for the next such write or for the system, so
   a power cut can drop the last of them.
 - Schema versions are tracked in `PRAGMA user_version`, with forward-only migrations.
