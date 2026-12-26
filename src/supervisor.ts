@@ -6,6 +6,7 @@ import { Database } from "bun:sqlite";
 import { spawn } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { ADAPTERS } from "./adapters";
 import { type Agent, dropFifos, getAgent, killGroup, token, workspace } from "./agents";
 import { log, notice, team } from "./board";
@@ -64,6 +65,21 @@ kill $tail_in $tail_out $feed $scan 2>/dev/null
 rm -f ${fifo} ${fifo}.in ${fifo}.out
 echo $code > ${exit}`;
 
+/**
+ * What the thread that makes the day's snapshot runs. The copy gets its real name only when it is whole
+ * and SQLite has put it on disk. Tried on a nearly full disk, it would take the last room from the board
+ * each time, so it needs twice what it will use.
+ */
+const COPY = `
+const { workerData: { board, dir, tmp, file } } = require("node:worker_threads");
+const { renameSync, statfsSync, statSync } = require("node:fs"), { Database } = require("bun:sqlite");
+const disk = statfsSync(dir);
+if (disk.bavail * disk.bsize < 2 * statSync(board).size) throw new Error("too little room on the disk");
+const db = new Database(board, { readonly: true });
+db.run("VACUUM INTO ?", [tmp]);
+db.close();
+renameSync(tmp, file);`;
+
 const alive = (pid: number) => {
   try {
     process.kill(pid, 0);
@@ -108,6 +124,7 @@ export class Supervisor {
   f!: Formula;
   private making = false; // git is making a worktree: one at a time, since several at once fight over the disk
   private tried = new Set<string>(); // agents whose worktree git has just made, or could not make
+  copy?: Worker; // the thread making the day's snapshot, while it does
   private p: ReturnType<typeof paths>;
   private offsets = new Map<number, number>(); // how far into each run's output we've read
   private heard = new Map<number, string>(); // when the last command of each run, as far as we've read, came back
@@ -444,11 +461,32 @@ export class Supervisor {
 
     // One snapshot a day, the last seven kept.
     const backup = join(this.p.backups, `board-${today}.db`);
-    if (!existsSync(backup)) {
-      mkdirSync(this.p.backups, { recursive: true });
-      db.run("VACUUM INTO ?", [backup]);
-      for (const old of readdirSync(this.p.backups).filter((n) => /^board-.*\.db$/.test(n)).sort().slice(0, -7)) rmSync(join(this.p.backups, old));
-    }
+    if (!this.copy && !existsSync(backup)) this.snapshot(backup);
+  }
+
+  /**
+   * Copy the board in a thread of its own: a big one takes many seconds, and nothing would wake meanwhile.
+   * The thread ends with this process, however that ends, so there is never a second copy at work. What a
+   * copy cut short leaves behind doesn't have a snapshot's name, and is removed before the next one.
+   */
+  private snapshot(file: string): void {
+    const dir = this.p.backups;
+    const remove = (names: string[]) => names.forEach((n) => rmSync(join(dir, n)));
+    const clear = () => remove(readdirSync(dir).filter((n) => /^board-.*\.tmp/.test(n))); // SQLite's journal for it too
+    mkdirSync(dir, { recursive: true });
+    clear();
+    let error: Error | undefined;
+    this.copy = new Worker(COPY, { eval: true, workerData: { board: this.p.db, dir, tmp: `${file}.${process.pid}.tmp`, file } });
+    this.copy.unref(); // `down` doesn't wait for it
+    this.copy.on("error", (e: Error) => (error = e));
+    this.copy.on("exit", () => {
+      this.copy = undefined;
+      try {
+        clear();
+        if (error) this.say(`the day's snapshot failed, trying again in a minute: ${error.message}`);
+        else remove(readdirSync(dir).filter((n) => /^board-.*\.db$/.test(n)).sort().slice(0, -7));
+      } catch {} // on a full disk even the log can't be written; the next try tidies and says it again
+    });
   }
 }
 
@@ -485,7 +523,9 @@ export async function up(dir: string): Promise<void> {
   }
   s.say("supervisor down");
   rmSync(p.pid, { force: true });
-  lock.close();
+  // A copy goes on until this process is gone. The lock is held as long, so the next supervisor can't start a second one beside it.
+  if (s.copy) process.on("exit", () => void lock);
+  else lock.close();
 }
 
 /** Start the supervisor in the background and return once it holds the lock. */

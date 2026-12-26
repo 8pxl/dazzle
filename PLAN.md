@@ -488,6 +488,7 @@ it. A crash requeues wakes as for any run.
 - Files are written atomically (tmp + rename). Runs are detached and re-adopted
   after a supervisor restart.
 - A daily `VACUUM INTO state/backups/` snapshot is kept, with the last 7 retained.
+  A thread makes it, so the tick goes on; it gets its name once it is whole.
 - `dazzle doctor` checks the lock, orphaned runs, the service file versus the
   folder path, schema version, the harness binaries on PATH and disk usage.
 - A `PAUSED` file is checked before every wake and every CLI write by an agent.

@@ -9,7 +9,7 @@ import { paths } from "../src/dir";
 import { token } from "../src/agents";
 import { appliedFormula } from "../src/formula";
 import { service } from "../src/service";
-import { CLI, cleanup, type Dazzle, dz, fake, mk, stopSupervisors, until, up } from "./helpers";
+import { CLI, cleanup, type Dazzle, done, dz, fake, mk, stopSupervisors, until, up } from "./helpers";
 
 // These tests start real processes, which is slow on a busy machine. Bun's five seconds failed them for being slow, not wrong.
 setDefaultTimeout(120_000);
@@ -214,6 +214,7 @@ test("the supervisor snapshots the board daily and keeps the last seven", async 
   const dir = paths(d.dir).backups;
   mkdirSync(dir, { recursive: true });
   for (let day = 1; day <= 9; day++) writeFileSync(join(dir, `board-2026-01-0${day}.db`), "old");
+  for (const end of ["", "-journal"]) writeFileSync(join(dir, `board-2026-01-10.db.99.tmp${end}`), "half"); // from a supervisor that died copying
   up(d, { TZ: Intl.DateTimeFormat().resolvedOptions().timeZone }); // bun test may run in UTC while its children run in local time
   const today = `board-${new Date().toLocaleDateString("sv")}.db`;
   await until(() => existsSync(join(dir, today)) && readdirSync(dir).length === 7, "the backup and the pruning");
@@ -221,6 +222,23 @@ test("the supervisor snapshots the board daily and keeps the last seven", async 
   const snap = new Database(join(dir, today), { readonly: true });
   expect(snap.query("SELECT body FROM messages WHERE author = 'kei'").get()).toEqual({ body: "keep this safe" });
   snap.close();
+});
+
+test("a snapshot that can't be made is logged, leaves nothing and stops nothing, and is made once it can be", async () => {
+  const d: Dazzle = await fake("true", { agents: ["pike"] });
+  const dir = paths(d.dir).backups, env = { TZ: Intl.DateTimeFormat().resolvedOptions().timeZone };
+  mkdirSync(dir, { recursive: true });
+  Bun.spawnSync(["chmod", "a-w", dir]);
+  const s = up(d, env);
+  await until(() => existsSync(paths(d.dir).log) && readFileSync(paths(d.dir).log, "utf8").includes("snapshot failed"), "the failure in the log");
+  board.post(d.db, { name: "kei", human: true }, { body: "@pike go" });
+  await done(d, "pike");
+  expect(readdirSync(dir)).toEqual([]);
+  s.kill();
+  expect(await s.exited).toBe(0);
+  Bun.spawnSync(["chmod", "u+w", dir]);
+  up(d, env);
+  await until(() => readdirSync(dir).join() === `board-${new Date().toLocaleDateString("sv")}.db`, "the snapshot");
 });
 
 test("transcript --tail shows only the end of a run's output and says what it left out", async () => {
