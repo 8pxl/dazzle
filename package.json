@@ -7,7 +7,7 @@
   "scripts": {
     "test": "bun test --parallel=2",
     "typecheck": "bun check",
-    "build": "bun build --compile --minify --bytecode src/cli.ts --outfile dist/dazzle"
+    "build": "bun build --compile --minify --bytecode src/cli.ts --outfile dist/dazzle.new && bun scripts/place.ts dist/dazzle.new dist/dazzle && rm dist/dazzle.new"
   },
   "devDependencies": {
     "@types/bun": "latest",
