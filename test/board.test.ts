@@ -148,6 +148,16 @@ test("reading: unread cursors, archived threads", async () => {
   for (let i = 0; i < 5; i++) board.post(d.db, as("zebroid"), { channel: "bulk", body: `n${i}` });
   expect(board.read(d.db, pike, { channel: "bulk", limit: 2 })).toMatchObject({ msgs: [{ body: "n3" }, { body: "n4" }], more: 3 });
   expect(board.read(d.db, pike, { unread: true, limit: 2 })).toMatchObject({ msgs: [{ body: "n0" }, { body: "n1" }], more: 3 });
+
+  // Behind in a channel on either side of `log` in the alphabet, with its own and archived messages first: nothing is missed.
+  unread();
+  board.post(d.db, pike, { channel: "a", body: "own" });
+  const hidden = board.post(d.db, as("zebroid"), { channel: "z", body: "hidden" });
+  board.archive(d.db, pike, hidden.id);
+  board.post(d.db, as("zebroid"), { channel: "z", body: "last" });
+  board.post(d.db, as("zebroid"), { channel: "a", body: "first" });
+  expect(bodies({ unread: true, all: true })).toEqual(["hidden", "last", "first"]);
+  expect(unread()).toEqual(["last", "first"]);
 });
 
 test("search: ranked full-text matches with a snippet, narrowed like read", async () => {
@@ -368,7 +378,7 @@ test("a board from before tags opens with every message as it was, and old messa
   const ask = board.post(d.db, as("pike"), { channel: "work", kind: "question", body: "@human ship it?" });
   const done = board.post(d.db, as("pike"), { kind: "update", body: "Shipped." });
   board.post(d.db, human, { channel: "human", body: "A note to self." });
-  d.db.exec("DROP INDEX messages_state; DROP INDEX messages_for_human; DROP INDEX runs_running; DROP TABLE tags; ALTER TABLE messages DROP COLUMN for_human; ALTER TABLE runs DROP COLUMN context; ALTER TABLE runs DROP COLUMN fresh_reason; PRAGMA user_version = 1"); // the board as that version left it
+  d.db.exec("DROP INDEX messages_state; DROP INDEX messages_for_human; DROP INDEX runs_running; DROP INDEX runs_started; DROP TABLE tags; ALTER TABLE messages DROP COLUMN for_human; ALTER TABLE runs DROP COLUMN context; ALTER TABLE runs DROP COLUMN fresh_reason; PRAGMA user_version = 1"); // the board as that version left it
   const before = d.db.query("SELECT * FROM messages ORDER BY id").all();
   d.db.close();
   // Commands that start at once all upgrade the board: one does, and the rest find it done.
