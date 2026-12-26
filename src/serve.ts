@@ -4,6 +4,7 @@
 import type { Database } from "bun:sqlite";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { constants, crc32, deflateRawSync } from "node:zlib";
 import { getAgent, roster } from "./agents";
 import * as board from "./board";
 import { getMeta, openDb } from "./db";
@@ -11,6 +12,7 @@ import { Fail, fail, paths } from "./dir";
 import aspekta from "./fonts/AspektaVF.woff2" with { type: "file" };
 import geistMono from "./fonts/GeistMono.woff2" with { type: "file" };
 import { agentConf, appliedFormula } from "./formula";
+import { changed } from "./notice";
 import { supervisorPid } from "./supervisor";
 import { transcript } from "./transcript";
 import page from "./ui.html" with { type: "text" };
@@ -176,11 +178,24 @@ function sum(text: string): number {
   return h;
 }
 
+const HOLD_MS = 30_000; // how long a page's question waits for news
+const HELD_PER_CLIENT = 4; // of the six connections a browser allows itself, so that the rest stay free for threads and posts
+
+const takesGzip = (req: Request) => /\bgzip\b(?!\s*;\s*q=0(\.0*)?\s*(,|$))/i.test(req.headers.get("accept-encoding") ?? "");
 /** Text, gzipped for a client that takes it: the one encoding browsers also take over plain http. Under 1 KB there is nothing to gain. */
 function answer(req: Request, text: string, type: string, status = 200) {
   const headers: Record<string, string> = { "content-type": type, "cache-control": "no-store", vary: "accept-encoding" };
-  if (text.length < 1000 || !/\bgzip\b(?!\s*;\s*q=0(\.0*)?\s*(,|$))/i.test(req.headers.get("accept-encoding") ?? "")) return new Response(text, { status, headers });
+  if (text.length < 1000 || !takesGzip(req)) return new Response(text, { status, headers });
   return new Response(Bun.gzipSync(text), { status, headers: { ...headers, "content-encoding": "gzip" } });
+}
+
+// Gzip in pieces, for an answer that begins before its text is known: a space, more spaces, then the end.
+// By hand, because zlib's own stream spends more CPU on one space than a new question costs.
+const SPACE = deflateRawSync(" ", { finishFlush: constants.Z_SYNC_FLUSH }), GZIP_START = Buffer.concat([Bun.gzipSync("").subarray(0, 10), SPACE]);
+function gzipEnd(spaces: number, text: string) {
+  const all = Buffer.from(" ".repeat(spaces) + text), sums = Buffer.alloc(8);
+  sums.writeUInt32LE(all.length, sums.writeUInt32LE(crc32(all)));
+  return Buffer.concat([deflateRawSync(text), sums]);
 }
 
 export function serve(dir: string, o: { port: number; host: string }) {
@@ -193,10 +208,43 @@ export function serve(dir: string, o: { port: number; host: string }) {
     return was ? delta(s, now, was) : s;
   };
 
+  // One watch on the board for all held questions, while there are any. The bell rings when the board may have
+  // changed, and every 2 s for what is not on the board: a pause, or the supervisor going down.
+  const held = new Map<Request, string>(); // with the client's address
+  let bell = Promise.withResolvers<void>(), watching = false;
+  const ring = () => (bell.resolve(), (bell = Promise.withResolvers()));
+  const watchBoard = async () => {
+    if (watching) return;
+    watching = true;
+    const clock = setInterval(ring, 2000);
+    for (; held.size; ring()) await changed(dir, db, HOLD_MS);
+    clearInterval(clock);
+    watching = false;
+  };
+  /** Answers, gzipped, once the revision is no longer `rev`, or with nothing when the time is up. Until then a space, which JSON allows, says at every bell that the line is alive. */
+  const hold = (req: Request, client: string, rev: string, have: number) => {
+    const end = Date.now() + HOLD_MS;
+    let spaces = 1;
+    held.set(req, client);
+    watchBoard();
+    return new ReadableStream({
+      start: (out) => out.enqueue(GZIP_START),
+      async pull(out) {
+        await bell.promise;
+        if (!held.delete(req)) return;
+        const now = revision(db, dir);
+        if (now === rev && Date.now() < end) return held.set(req, client), out.enqueue(SPACE), void spaces++;
+        out.enqueue(gzipEnd(spaces, now === rev ? "" : JSON.stringify(news(have, now))));
+        out.close();
+      },
+      cancel: () => void held.delete(req), // the tab is gone
+    });
+  };
+
   return Bun.serve({
     hostname: o.host,
     port: o.port,
-    async fetch(req) {
+    async fetch(req, server) {
       const url = new URL(req.url);
       const json = (data: unknown, status = 200) => answer(req, JSON.stringify(data), "application/json", status);
       // Bound to this machine only, a request must also be addressed to this machine: that stops
@@ -212,8 +260,11 @@ export function serve(dir: string, o: { port: number; host: string }) {
           const font = FONTS[url.pathname];
           if (font) return new Response(Bun.file(font), { headers: { "content-type": "font/woff2", "cache-control": "public, max-age=31536000, immutable" } });
           if (url.pathname === "/api/state") {
-            const rev = revision(db, dir);
-            return rev === url.searchParams.get("rev") ? new Response(null, { status: 204 }) : json(news(Number(url.searchParams.get("have")), rev));
+            const rev = revision(db, dir), have = Number(url.searchParams.get("have"));
+            if (rev !== url.searchParams.get("rev")) return json(news(have, rev));
+            const client = url.searchParams.has("wait") && takesGzip(req) && server.requestIP(req)?.address;
+            if (!client || [...held.values()].filter((c) => c === client).length >= HELD_PER_CLIENT) return new Response(null, { status: 204 });
+            return new Response(hold(req, client, rev, have), { headers: { "content-type": "application/json", "cache-control": "no-store", "content-encoding": "gzip", "x-accel-buffering": "no" } }); // nginx: hand it on as it comes
           }
           const m = url.pathname.match(/^\/api\/thread\/(\d+)$/);
           if (m) return json(thread(db, Number(m[1])));
@@ -247,6 +298,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
         const run = act[url.pathname];
         if (!run) return new Response("not found", { status: 404 });
         const result = run() as board.Msg | undefined;
+        ring(); // the watch does not see what this process writes
         // Answer with the new state, and the thread just touched, so the page updates at once.
         return json({ state: news(b.have), id: result?.id, thread: result ? thread(db, result.id) : undefined });
       } catch (e) {

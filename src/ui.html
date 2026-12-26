@@ -669,15 +669,17 @@ async function fetchThread(id) {
 // Fetch JSON, giving up once nothing has arrived for 10 seconds. A slow answer that keeps coming is waited for,
 // and from the second failed poll in a row the wait doubles, up to 40 seconds, so a server that is only slow gets to answer.
 let failed = 0; // polls in a row
-async function ask(path) {
-  const stop = new AbortController();
+async function ask(path, stop = new AbortController()) {
   let timer, text = "";
   const alive = () => (clearTimeout(timer), (timer = setTimeout(() => stop.abort(), 10000 * [1, 1, 2, 4][failed])));
   alive();
   try {
     const res = await fetch(path, { signal: stop.signal }), body = res.body && res.body.getReader(), utf8 = new TextDecoder();
-    for (let part; body && !(part = await body.read()).done; alive()) text += utf8.decode(part.value, { stream: true });
-    return { ok: res.ok, status: res.status, data: text && JSON.parse(text) };
+    for (let part; body && !(part = await body.read()).done; alive()) (text += utf8.decode(part.value, { stream: true })), text.trim() || (stop.heard ||= Date.now()); // only spaces yet
+    return { ok: res.ok, status: res.status, data: text.trim() && JSON.parse(text) };
+  } catch (e) {
+    if (stop.signal.aborted || !text || text.trim()) throw e;
+    return { data: "" }; // cut off while the server had only said that it is waiting: no news so far
   } finally {
     clearTimeout(timer);
   }
@@ -733,24 +735,51 @@ function sum(text) { // the same function is in serve.ts
 }
 // Answers can come out of order: keep the newer of the board held now and `s`, from an answer asked for when it was `was`.
 const take = (was, s) => { if (S === was || s.id > S.id) S = s; };
-let polling = false;
+// The server holds the question until there is news, so a page is told at once. Every answer is drawn, and the next
+// question goes out at once only when the last is 2 s old: in a burst a page draws about every 2 s, as often as it
+// would by asking on the clock. While not connected it asks without waiting, to know at once when it is again.
+let polling = null, asked = 0, timer; // the question at the server, and when it was asked
+// Some lines hand an answer on only when it is complete, so that a waiting question looks like a hung line. "new" is
+// not known yet; "waits" once spaces came well before their answer, and then silence is a hang; "doubt" when a
+// question brought none; "holds back" when a plain one right after it was answered: this page then never waits.
+let line = "new";
 async function poll() {
   if (document.hidden || polling) return;
-  polling = true;
-  const was = S;
+  const was = S, stop = (polling = new AbortController());
+  asked = Date.now();
   try {
-    const res = await ask(`/api/state?rev=${encodeURIComponent(was.rev)}&have=${was.id}`);
-    if (res.status === 200) take(was, patched(was, res.data));
+    const res = await ask(`/api/state?rev=${encodeURIComponent(was.rev)}&have=${was.id}${offline || line === "doubt" || line === "holds back" ? "" : "&wait"}`, stop);
+    if (res.data && res.status === 200) take(was, patched(was, res.data));
     offline = false;
     failed = 0;
+    if (line === "doubt") line = "holds back";
   } catch {
-    offline = true;
-    failed = Math.min(failed + 1, 3);
+    const doubt = line === "new" && !offline && !stop.heard && stop.signal.aborted && !document.hidden;
+    if (line === "doubt" || doubt) line = doubt ? "doubt" : "new";
+    if (document.hidden) return; // let go, see below
+    if (!doubt) (offline = true), (failed = Math.min(failed + 1, 3));
+  } finally {
+    polling = null;
+    if (line === "new" && Date.now() - stop.heard > 1500) line = "waits";
   }
-  polling = false;
+  show();
+  if (Date.now() - asked < 2000) return;
+  poll();
+  next(pageOf(route()) ? 2000 : 3000); // ages can wait a little after a draw for news, a live run's output can't
+}
+function show() {
+  next(2000);
   // Never run old page code against a new server, and never throw away what someone is typing.
   if (S.build !== BUILD && ![...document.querySelectorAll("input, textarea")].some((f) => f.value !== f.defaultValue)) return location.reload();
   draw();
+}
+const next = (ms) => (clearTimeout(timer), (timer = setTimeout(tick, ms)));
+// Ask, or while a question waits draw all the same, for ages and a live run's output. One just asked gets a moment to bring news first.
+function tick() {
+  if (document.hidden) return;
+  if (polling) return show();
+  next(250);
+  poll();
 }
 async function send(path, payload, errId) {
   const err = errId && document.getElementById(errId), was = S;
@@ -788,8 +817,7 @@ async function sending(el, fn) {
 
 addEventListener("hashchange", draw);
 addEventListener("scroll", () => frame && scrolls.set(frame.hash, scrollY), { passive: true });
-document.addEventListener("visibilitychange", poll);
-setInterval(poll, 2000);
+document.addEventListener("visibilitychange", () => (document.hidden ? polling && polling.abort() : tick())); // a hidden tab holds no question
 
 document.addEventListener("click", async (e) => {
   const theme = e.target.closest("[data-theme-set]");
@@ -840,6 +868,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 draw();
+tick();
 </script>
 </body>
 </html>
