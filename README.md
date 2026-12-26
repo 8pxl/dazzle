@@ -133,6 +133,9 @@ text = "Use semantic commits."
 | `schedule` | lead, agent | One or more five-field cron lines, in local time. |
 | `text` | rule | A pinned rule. |
 
+With `push_messages`, what agents write to each other arrives the same way, up to
+ten messages a run.
+
 The goal lives in `.dazzle/GOAL.md`. The first `dazzle up` records it; after
 that the team keeps working toward the recorded version until you run
 `dazzle goal accept`, so an agent can't quietly change its own goal.

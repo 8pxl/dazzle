@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { roster } from "../src/agents";
-import { post } from "../src/board";
+import { log, post } from "../src/board";
 import { paths, shq } from "../src/dir";
 import { appliedFormula } from "../src/formula";
 import { down, fireSchedules, liveShell, lockHeld } from "../src/supervisor";
@@ -400,6 +400,7 @@ cat >/dev/null`, { mode: 0o755 });
 });
 
 test("push_messages: the human's and the lead's messages reach a running Claude Code agent once; teammates' wait", async () => {
+  // Teammates' wait a moment, for `dazzle wait` to return them first, and past ten in one run until the next.
   // A fake `claude` that, like the real one with --replay-user-messages, echoes each input line when
   // it shows it to the agent (held back while `hold` exists), and ends its turn when `finish` exists.
   const d = await mk({
@@ -434,13 +435,22 @@ wait`,
   expect(out(r1.id)).toContain(`[dazzle: message #${stop.id}]`);
   expect(out(r1.id)).toContain("@pike stop: use the old parser instead");
 
-  // The lead's is pushed too. A teammate's waits for the next run.
+  // The lead's and a teammate's are pushed too, each saying how much it weighs. A system notice waits.
   const fromLead = says("quagga", "@pike and keep the tests green", d);
-  const note = says("zebroid", "@pike fyi the CI is slow today", d);
+  const crash = log(d.db, "zebroid's run 9 crashed", ["pike"]);
+  const fromMate = says("zebroid", "@pike fyi the CI is slow today", d);
   await until(() => wake(fromLead.id).status === "taken", "the lead's message to be shown");
-  await sleep(300);
-  expect(wake(note.id)).toEqual({ status: "pending", run_id: null });
-  expect(out(r1.id)).not.toContain("CI is slow");
+  await until(() => wake(fromMate.id).status === "taken", "the teammate's message to be shown");
+  expect(wake(fromMate.id).run_id).toBe(r1.id);
+  expect(out(r1.id)).toMatch(/From quagga, the lead, in general, while you were working:.*Read it now and act on it/);
+  expect(out(r1.id)).toMatch(/From zebroid, a teammate, in general, while you were working:.*It needn't stop your work/);
+  expect(wake(crash)).toEqual({ status: "pending", run_id: null });
+
+  // Past a run's limit teammates' messages wait as they would without push, and the footer counts them.
+  const burst = Array.from({ length: 11 }, (_, i) => says("zebroid", `@pike note ${i}`, d));
+  await until(() => wake(burst[8]!.id).status === "taken", "the last of ten to be shown");
+  expect((await dz(d, ["whoami"], { as: "pike", run: r1.id })).out).toContain("3 new mentions (general, log)");
+  expect(burst.slice(9).map((m) => wake(m.id))).toEqual([{ status: "pending", run_id: null }, { status: "pending", run_id: null }]);
 
   // Pushed, but shown only after the agent has slept: it won't act on it, so the next run is woken for it, and gets it once.
   writeFileSync(flag("hold"), "");
@@ -453,9 +463,10 @@ wait`,
   writeFileSync(flag("finish"), "");
   const [, r2] = await done(d, "pike", 2);
   expect(runs(d, "pike").map((r) => r.status)).toEqual(["ok", "ok"]);
-  expect([wake(late.id), wake(note.id)]).toEqual([{ status: "taken", run_id: r2!.id }, { status: "taken", run_id: r2!.id }]);
+  expect([late.id, crash, burst[9]!.id].map(wake)).toEqual(Array(3).fill({ status: "taken", run_id: r2!.id }));
   expect(prompt(d, r2!)).toContain("one more thing: update the docs");
-  expect(prompt(d, r2!)).toContain("CI is slow");
+  expect(prompt(d, r2!)).toContain("@pike note 10");
+  expect(prompt(d, r2!)).not.toContain(`#${fromMate.id} general · zebroid`);
   expect(prompt(d, r2!)).not.toContain(`#${stop.id} general · kei`); // shown in the first run, so not waiting again
   expect(existsSync(paths(d.dir).run("pike", r1.id, "fifo"))).toBe(false);
 

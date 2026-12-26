@@ -22,9 +22,15 @@ const TICK_MS = Number(process.env.DAZZLE_TICK_MS) || 2000;
 /** How long a run may keep going after `dazzle sleep` before it is stopped, and how late a live run's shell may be. */
 const GRACE_MS = Number(process.env.DAZZLE_GRACE_MS) || 30_000;
 
+/** How old a teammate's message is before it is pushed: `dazzle wait`, which looks every second, returns it first. */
+const WAIT_MS = 1500;
+
 /** A message pushed into a running agent's session. The tag at the start is how its echo is recognised. */
-const pushedText = (m: Pushed, human: string) =>
-  `[dazzle: message #${m.id}] From ${m.author === human ? "the human" : `${m.author}, the lead`}, in ${m.channel}${m.reply_to ? ` (a reply to #${m.reply_to})` : ""}, while you were working:\n\n${m.body}\n\nRead it now and act on it: it may change what you are doing. It counts as read; there is no need to fetch it again.`;
+const pushedText = (m: Pushed, human: string) => {
+  const from = m.author === human ? "the human" : `${m.author}, ${m.mate ? "a teammate" : "the lead"}`;
+  const todo = m.mate ? "It needn't stop your work: deal with it when it suits, before you end your run." : "Read it now and act on it: it may change what you are doing.";
+  return `[dazzle: message #${m.id}] From ${from}, in ${m.channel}${m.reply_to ? ` (a reply to #${m.reply_to})` : ""}, while you were working:\n\n${m.body}\n\n${todo} It counts as read; there is no need to fetch it again.`;
+};
 
 /**
  * The shell for a run that takes messages while it works. The harness reads a FIFO, fed from the
@@ -330,17 +336,18 @@ export class Supervisor {
   }
 
   /**
-   * Hand what the human and the lead write to an agent to its run, if the run takes messages while it
-   * works. A wake is marked as pushed (its run_id set, still pending) before its line is written, so
-   * a message is never pushed twice. It stays pending until the agent is shown it (see ingest); if the
-   * run ends first, the next run is woken for it as if it had never been pushed.
+   * Hand what others write to an agent to its run, if the run takes messages while it works. A wake is
+   * marked as pushed (its run_id set, still pending) before its line is written, so a message is never
+   * pushed twice. It stays pending until the agent is shown it (see ingest); if the run ends first, the
+   * next run is woken for it as if it had never been pushed.
    */
   private push(): void {
     const t = team(this.db);
     for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running' AND slept_at IS NULL").all() as Run[]) {
       const input = this.p.run(r.agent, r.id, "stdin"), adapter = ADAPTERS[r.harness];
       if (!adapter?.push || !existsSync(input)) continue;
-      for (const m of pushable(this.db, r.agent, t.human, t.lead)) {
+      for (const m of pushable(this.db, r.agent, r.id, t.human, t.lead)) {
+        if (m.mate && Date.now() - Date.parse(m.due_at) < WAIT_MS) continue;
         if (!this.db.run("UPDATE wakes SET run_id = ? WHERE id = ? AND status = 'pending' AND run_id IS NULL", [r.id, m.wake]).changes) continue;
         appendFileSync(input, adapter.push.line(pushedText(m, t.human)) + "\n");
         this.say(`pushed #${m.id} to run ${r.id} (${r.agent})`);
