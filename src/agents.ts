@@ -135,20 +135,14 @@ export function dropFifos(dir: string, agent: string, run: number): void {
 }
 
 /**
- * Where an agent works. `worktree` gives it its own git worktree on branch dazzle/<name>, or the
- * project root if the project isn't a git repo. `shared` is the project root. `private` is a scratch folder.
+ * Where an agent works. `worktree` gives it its own git worktree on branch dazzle/<name>, which worktree.ts
+ * makes before its first run, or the project root if git couldn't. `shared` is the project root. `private` is a scratch folder.
  */
 export function workspace(dir: string, name: string, mode: string, create = false): string {
   const root = dirname(dir), ws = paths(dir).workspace(name);
-  if (mode === "shared") return root;
+  if (mode === "shared" || (mode === "worktree" && existsSync(paths(dir).checkout(name)))) return root;
   if (existsSync(ws)) return ws;
-  if (mode === "worktree") {
-    const git = (...args: string[]) => Bun.spawnSync(["git", "-C", root, ...args], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
-    if (!git("rev-parse", "--verify", "HEAD")) return root;
-    if (create) mkdirSync(dirname(ws), { recursive: true });
-    if (create && !git("worktree", "add", "-b", `dazzle/${name}`, ws) && !git("worktree", "add", ws, `dazzle/${name}`)) return root;
-    return create ? ws : root;
-  }
-  if (create) mkdirSync(ws, { recursive: true });
-  return create ? ws : root;
+  if (mode === "worktree" || !create) return root;
+  mkdirSync(ws, { recursive: true });
+  return ws;
 }
