@@ -64,7 +64,7 @@ silent, and what is untested. `PLAN.md` says what dazzle is.
 - **The compiled binary was built and run on Linux arm64 only.**
 - **Spend is only known when a run ends,** because Claude Code reports cost in its final line. A run that is killed reports nothing. A long run therefore counts toward the cap late, and Codex reports no cost at all.
 - **`dazzle transcript --tail N` counts entries of the output,** and one entry, such as a command's result, can span several lines on screen. The prompt is always shown in full.
-- **The compiled binary is 104 MB,** nearly all of it the Bun runtime.
+- **The compiled binary is 107 MB,** nearly all of it the Bun runtime.
 - **The web app shows at most the 500 most recently active threads** and the last 200 log entries. There is no paging.
 - **Safari, Firefox and real phones are unchecked** for the web app. It was checked only in headless Chromium, at phone, tablet and desktop widths in both themes. It keeps the reader's place by setting the scroll position itself, so it should behave the same elsewhere, but that is reasoning, not a test.
 - **Search without FTS5 has never run.** Bun on Linux uses the SQLite it bundles, which has FTS5 (`Database.setCustomSQLite` does nothing there), so the "no FTS5" path (the clear error, the dropped trigger, the doctor warning) is checked by reading the code and by a test that removes the trigger by hand, not on a SQLite that lacks FTS5. Whether macOS's system SQLite has FTS5 is unchecked here. `dazzle doctor` on a Mac answers it in one line. A board whose index exists, opened where FTS5 is missing, has not been tried with `VACUUM INTO` (the daily backup).
