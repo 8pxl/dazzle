@@ -372,7 +372,7 @@ test("a board from before tags opens with every message as it was, and old messa
   const ask = board.post(d.db, as("pike"), { channel: "work", kind: "question", body: "@human ship it?" });
   const done = board.post(d.db, as("pike"), { kind: "update", body: "Shipped." });
   board.post(d.db, human, { channel: "human", body: "A note to self." });
-  d.db.exec("DROP TABLE tags; ALTER TABLE messages DROP COLUMN for_human; ALTER TABLE runs DROP COLUMN context; ALTER TABLE runs DROP COLUMN fresh_reason; PRAGMA user_version = 1"); // the board as that version left it
+  d.db.exec("DROP INDEX messages_state; DROP INDEX messages_for_human; DROP INDEX runs_running; DROP TABLE tags; ALTER TABLE messages DROP COLUMN for_human; ALTER TABLE runs DROP COLUMN context; ALTER TABLE runs DROP COLUMN fresh_reason; PRAGMA user_version = 1"); // the board as that version left it
   const before = d.db.query("SELECT * FROM messages ORDER BY id").all();
   d.db.close();
   // Commands that start at once all upgrade the board: one does, and the rest find it done.

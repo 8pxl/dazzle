@@ -35,8 +35,8 @@ export function fromHuman(db: Database, who: string, human: string): { id: numbe
     .query(
       `SELECT m.id, m.thread_id, m.body FROM messages m WHERE m.author = ? AND (
          m.id IN (SELECT w.source_msg FROM wakes w WHERE w.agent = ? AND w.status = 'pending' AND w.due_at <= ?)
-         OR (m.id != m.thread_id
-           AND EXISTS (SELECT 1 FROM messages r WHERE r.id = m.thread_id AND r.state = 'claimed' AND r.claimed_by = ? AND m.created_at > r.state_at)
+         OR (m.id != m.thread_id AND m.thread_id IN (SELECT id FROM messages WHERE state = 'claimed' AND claimed_by = ?)
+           AND m.created_at > (SELECT r.state_at FROM messages r WHERE r.id = m.thread_id)
            AND m.id > (SELECT coalesce(max(c.last_id), 0) FROM cursors c WHERE c.agent = ? AND c.channel IN (m.channel, 'thread:' || m.thread_id))))
        ORDER BY m.id`,
     )

@@ -279,8 +279,9 @@ export type Filter = {
 function conditions(db: Database, who: Who, f: Filter, searching: boolean): { where: string[]; args: (string | number)[] } {
   const where: string[] = [], args: (string | number)[] = [];
   const and = (sql: string, ...a: (string | number)[]) => (where.push(sql), args.push(...a));
-  if (f.channel) and("m.channel = ?", cleanChannel(f.channel));
-  else if (f.thread === undefined && !searching) and("m.channel != 'log'");
+  const at = f.state && !searching ? "r" : "m"; // listing threads, m is r, and r's channel is in the index on state
+  if (f.channel) and(`${at}.channel = ?`, cleanChannel(f.channel));
+  else if (f.thread === undefined && !searching) and(`${at}.channel != 'log'`);
   if (f.thread !== undefined) and("m.thread_id = ?", getMsg(db, f.thread).thread_id);
   else if (!f.all && f.state !== "archived") and("r.state IS NOT 'archived'");
   if (f.unread) and("m.author != ? AND m.id > coalesce((SELECT last_id FROM cursors c WHERE c.agent = ? AND c.channel = m.channel), 0)", who.name, key(who));
@@ -294,26 +295,37 @@ function conditions(db: Database, who: Who, f: Filter, searching: boolean): { wh
   return { where, args };
 }
 
+const LIMIT = 50; // messages shown unless a limit is given
+
 /**
- * Messages matching a filter, oldest first. `more` counts matches left out by the limit.
+ * Messages matching a filter, oldest first.
  * The `log` channel is left out unless asked for by name or by thread.
  * Archived threads are left out unless `all` is set or the thread is asked for by ID.
  */
-export function read(db: Database, who: Who, f: Filter): { msgs: Msg[]; more: number } {
+export function messages(db: Database, who: Who, f: Filter): Msg[] {
   const { where, args } = conditions(db, who, f, false);
-  const cond = where.length ? `WHERE ${where.join(" AND ")}` : "";
-  const limit = f.limit ?? 50;
-  const { n } = db.query(`SELECT count(*) AS n FROM ${JOIN} ${cond}`).get(...args) as { n: number };
   // Unread shows the oldest first so that nothing is skipped; everything else shows the latest.
   const order = f.unread ? "ASC" : "DESC";
   // Thread lists carry the reply count and the latest activity, and are ordered by that activity.
+  const last = "(SELECT max(x.id) FROM messages x WHERE x.thread_id = m.id)";
   const threads = f.state
-    ? `, (SELECT count(*) FROM messages x WHERE x.thread_id = m.id AND x.id != m.id) AS replies,
-         (SELECT max(x.id) FROM messages x WHERE x.thread_id = m.id) AS last_id,
+    ? `, (SELECT count(*) FROM messages x WHERE x.thread_id = m.id AND x.id != m.id) AS replies, ${last} AS last_id,
          (SELECT x.created_at FROM messages x WHERE x.thread_id = m.id ORDER BY x.id DESC LIMIT 1) AS last_at`
     : "";
-  const msgs = (db.query(`${COLUMNS}${threads} FROM ${JOIN} ${cond} ORDER BY ${f.state ? "last_id" : "m.id"} ${order} LIMIT ?`).all(...args, limit) as any[]).map(row);
-  if (!f.unread) msgs.reverse();
+  const by = `ORDER BY ${f.state ? last : "m.id"} ${order}`;
+  const pick = `FROM ${JOIN} WHERE ${where.join(" AND ")} ${by} LIMIT ?`;
+  // Threads have to be sorted, so their IDs are picked first and only the ones returned are read in full.
+  const from = f.state ? `FROM ${JOIN} WHERE m.id IN (SELECT m.id ${pick}) ${by}` : pick;
+  const msgs = (db.query(`${COLUMNS}${threads} ${from}`).all(...args, f.limit ?? LIMIT) as any[]).map(row);
+  return f.unread ? msgs : msgs.reverse();
+}
+
+/** The same with `more`, how many matches the limit left out. Counting them looks at every match. */
+export function read(db: Database, who: Who, f: Filter): { msgs: Msg[]; more: number } {
+  const msgs = messages(db, who, f);
+  if (msgs.length < (f.limit ?? LIMIT)) return { msgs, more: 0 };
+  const { where, args } = conditions(db, who, f, false);
+  const { n } = db.query(`SELECT count(*) AS n FROM ${JOIN} WHERE ${where.join(" AND ")}`).get(...args) as { n: number };
   return { msgs, more: n - msgs.length };
 }
 
@@ -392,8 +404,8 @@ export function inbox(db: Database, all: boolean, limit = 50): (Msg & { new: boo
   const group = (kind: Kind) =>
     (db
       .query(
-        `${COLUMNS}, EXISTS (SELECT 1 FROM wakes w WHERE w.agent = 'human' AND w.status = 'pending' AND w.source_msg = m.id) AS new FROM ${JOIN}
-         WHERE m.for_human = ? ${all ? "" : "AND r.state IN ('open', 'claimed')"} ORDER BY m.id DESC LIMIT ?`,
+        `${COLUMNS}, m.id IN (SELECT w.source_msg FROM wakes w WHERE w.agent = 'human' AND w.status = 'pending' AND w.source_msg IS NOT NULL) AS new FROM ${JOIN}
+         WHERE m.for_human = ? ${all ? "" : "AND m.thread_id IN (SELECT id FROM messages WHERE state IN ('open', 'claimed'))"} ORDER BY m.id DESC LIMIT ?`,
       )
       .all(kind, limit) as any[])
       .reverse()

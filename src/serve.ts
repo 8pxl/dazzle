@@ -7,7 +7,7 @@ import { basename, join } from "node:path";
 import { constants, crc32, deflateRawSync } from "node:zlib";
 import { getAgent, roster } from "./agents";
 import * as board from "./board";
-import { getMeta, openDb } from "./db";
+import { getMeta, openDb, synced } from "./db";
 import { Fail, fail, paths } from "./dir";
 import aspekta from "./fonts/AspektaVF.woff2" with { type: "file" };
 import geistMono from "./fonts/GeistMono.woff2" with { type: "file" };
@@ -26,12 +26,14 @@ const BUILD = Bun.hash(ui).toString(36);
 
 const one = (db: Database, sql: string) => Object.values(db.query(sql).get() as Record<string, unknown>).join(".");
 
-/** A short string that changes whenever anything the page shows could have changed. */
+/** A short string that changes whenever anything the page shows could have changed. Every open tab asks for it every two seconds. */
 function revision(db: Database, dir: string): string {
   return [
     one(db, "SELECT coalesce(max(id), 0) FROM messages"),
-    one(db, "SELECT coalesce(max(id), 0), coalesce(group_concat(CASE status WHEN 'running' THEN id END), '') FROM runs"),
-    one(db, "SELECT coalesce(max(id), 0), count(CASE status WHEN 'pending' THEN 1 END) FROM wakes"),
+    one(db, "SELECT coalesce(max(id), 0) FROM runs"),
+    one(db, "SELECT coalesce(group_concat(id), '') FROM runs WHERE status = 'running'"),
+    one(db, "SELECT coalesce(max(id), 0) FROM wakes"),
+    one(db, "SELECT count(*) FROM wakes WHERE status = 'pending'"),
     getMeta(db, "goal_at"),
     getMeta(db, "formula_at"),
     existsSync(paths(dir).paused) ? "p" : "",
@@ -62,15 +64,15 @@ function state(db: Database, dir: string, rev = revision(db, dir)) {
     rules: f.rules,
     agents: team(db, dir),
     // Only what the lists show: a thread's page asks for its messages, and the log's page for the log.
-    threads: board.read(db, human, { state: "any", all: true, limit: 500 }).msgs.map(({ id, channel, body, state, claimed_by, tags, replies, last_id, last_at }) => ({ id, channel, body: line(body), state, claimed_by, tags, replies, last_id, last_at })),
+    threads: board.messages(db, human, { state: "any", all: true, limit: 500 }).map(({ id, channel, body, state, claimed_by, tags, replies, last_id, last_at }) => ({ id, channel, body: line(body), state, claimed_by, tags, replies, last_id, last_at })),
     inbox: board.inbox(db, false, 200).map((m) => ({ ...m, body: line(m.body) })),
   };
 }
 
 /** The log's last 200 entries, those after `after` only: entries never change, so a page keeps the ones it has. */
-const logAfter = (db: Database, after: number) => board.read(db, { name: "", human: true }, { channel: "log", limit: 200 }).msgs.filter((m) => m.id > after);
+const logAfter = (db: Database, after: number) => board.messages(db, { name: "", human: true }, { channel: "log", limit: 200 }).filter((m) => m.id > after);
 
-const thread = (db: Database, id: number) => board.read(db, { name: "", human: true }, { thread: id, limit: 5000 }).msgs;
+const thread = (db: Database, id: number) => board.messages(db, { name: "", human: true }, { thread: id, limit: 5000 });
 
 /** What a persona says the agent is for: the first two sentences of its first paragraph that isn't a heading. */
 function about(persona: string): string {
@@ -129,7 +131,7 @@ function agent(db: Database, dir: string, name: string, have: string | null) {
   return {
     name, status: a.status, now, woke,
     live: now?.run ? follow(db, dir, now.run, 30, have) : null,
-    holds: board.read(db, { name, human: false }, { state: "mine", limit: 100 }).msgs,
+    holds: board.messages(db, { name, human: false }, { state: "mine", limit: 100 }),
     persona: existsSync(persona) ? readFileSync(persona, "utf8") : "",
     notes: notes(dir, name),
     runs: db.query("SELECT id, status, started_at, ended_at, usd, summary FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 100").all(name),
@@ -295,6 +297,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
         if (!run) return new Response("not found", { status: 404 });
         const result = run() as board.Msg | undefined;
         ring(); // the watch does not see what this process writes
+        await synced(db);
         // Answer with the new state, and the thread just touched, so the page updates at once.
         return json({ state: news(b.have), id: result?.id, thread: result ? thread(db, result.id) : undefined });
       } catch (e) {
