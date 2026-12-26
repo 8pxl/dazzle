@@ -28,6 +28,7 @@ export const paths = (dir: string) => ({
   paused: join(dir, "PAUSED"),
   state: join(dir, "state"),
   db: join(dir, "state", "board.db"),
+  nudge: join(dir, "state", "nudge"),
   secret: join(dir, "state", "secret"),
   bin: join(dir, "state", "bin"),
   backups: join(dir, "state", "backups"),
@@ -39,6 +40,7 @@ export const paths = (dir: string) => ({
   notes: (name: string) => join(dir, "state", "agents", name, "notes"),
   persona: (name: string) => join(dir, "state", "agents", name, "persona.md"),
   workspace: (name: string) => join(dir, "state", "agents", name, "workspace"),
+  checkout: (name: string) => join(dir, "state", "agents", name, "checkout"),
   run: (name: string, id: number, ext: string) => join(dir, "state", "agents", name, "runs", `${id}.${ext}`),
 });
 

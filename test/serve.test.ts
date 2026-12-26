@@ -1,10 +1,11 @@
 // `dazzle serve`: what the page is given, and who is allowed to write through it.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as board from "../src/board";
 import { paths } from "../src/dir";
 import { serve } from "../src/serve";
+import { transcript } from "../src/transcript";
 import { CLI, cleanup, type Dazzle, dz, mk, says } from "./helpers";
 
 // These tests start real processes, which is slow on a busy machine. Bun's five seconds failed them for being slow, not wrong.
@@ -78,6 +79,210 @@ test("state lists threads in every state, and answers 204 until the board or the
   expect(((await tagged.json()) as any).threads.find((t: any) => t.id === held).tags).toEqual(["web-app"]);
 });
 
+test("a question that may wait is held until the board changes, whoever changes it, and no client holds them all", async () => {
+  const { d, url, send, state } = await open();
+  const root = says("pike", "a thread", d).id;
+  const ask = async (stop?: AbortSignal) => fetch(`${url}/api/state?wait&rev=${encodeURIComponent((await state()).rev)}`, { signal: stop });
+  /** What a held question brings once `change` is made. Nothing but spaces may come before. */
+  const told = async (change: () => unknown) => {
+    const res = await ask(), parts = res.body!.pipeThrough(new TextDecoderStream() as any).getReader();
+    expect((await parts.read()).value).toBe(" ");
+    const t0 = performance.now();
+    await change();
+    let text = "";
+    for (let part; !(part = await parts.read()).done; ) text += part.value;
+    return { ...JSON.parse(text), took: performance.now() - t0 };
+  };
+  expect((await told(() => says("pike", "from another process", d))).threads.at(-1).body).toBe("from another process");
+  expect((await told(() => send("/api/reply", { id: root, body: "from another tab" }))).threads.at(-1).id).toBe(root);
+  const paused = await told(() => writeFileSync(paths(d.dir).paused, "")); // not on the board
+  expect(paused.paused).toBe(true);
+  expect(paused.took).toBeLessThan(4000);
+
+  // Browsers allow six connections to a server: the fifth question is answered at once, until a tab with a held one is gone.
+  const stop = new AbortController();
+  const four = await Promise.all([1, 2, 3, 4].map(() => ask(stop.signal)));
+  expect(four.map((r) => r.status)).toEqual([200, 200, 200, 200]);
+  expect((await ask()).status).toBe(204);
+  stop.abort();
+  await Bun.sleep(500);
+  const again = await ask();
+  expect(again.status).toBe(200);
+  await again.body!.cancel();
+});
+
+test("lists get one line of each message, and the log only when asked, from the entry the page has", async () => {
+  const { d, url, state } = await open();
+  says("pike", "# A heading\n\nThe rest.", d);
+  says("pike", "\n  \nOne line", d);
+  board.post(d.db, { name: "pike", human: false }, { kind: "question", body: "Which one?\nA or B." });
+  const s = await state();
+  expect(s.threads.map((t: any) => t.body)).toEqual(["# A heading", "One line", "Which one?"]);
+  expect(s.inbox.map((m: any) => m.body)).toEqual(["Which one?"]);
+  expect(s.log).toBeUndefined();
+
+  const log = async (after: number) => (await (await fetch(`${url}/api/log?after=${after}`)).json()) as any[];
+  for (let i = 0; i < 250; i++) board.log(d.db, `entry ${i}`);
+  const all = await log(0);
+  expect([all.length, all.at(-1).body]).toEqual([200, "entry 249"]);
+  board.log(d.db, "one more");
+  expect((await log(all.at(-1).id)).map((m) => m.body)).toEqual(["one more"]);
+});
+
+test("answers are gzipped only for a client that takes gzip, and hold the same", async () => {
+  const { d, url } = await open();
+  for (let i = 0; i < 20; i++) says("pike", `thread ${i}`, d);
+  // Bun's fetch would undo the gzip itself.
+  const get = async (path: string, accept: string) => {
+    const res = await fetch(url + path, { headers: { "accept-encoding": accept }, decompress: false } as RequestInit);
+    return { encoding: res.headers.get("content-encoding"), vary: res.headers.get("vary"), bytes: new Uint8Array(await res.arrayBuffer()) };
+  };
+  const text = (b: Uint8Array) => new TextDecoder().decode(b).replace(/"id":\d{10,},/, ""); // each state has its own id
+  for (const path of ["/", "/api/state"]) {
+    const plain = await get(path, "identity"), zipped = await get(path, "gzip, deflate");
+    expect([plain.encoding, zipped.encoding, plain.vary, zipped.vary]).toEqual([null, "gzip", "accept-encoding", "accept-encoding"]);
+    expect(text(Bun.gunzipSync(zipped.bytes))).toBe(text(plain.bytes));
+    expect((await get(path, "br, gzip;q=0")).encoding).toBeNull();
+  }
+  expect((await get("/api/thread/1", "gzip")).encoding).toBeNull(); // too small to gain
+  expect((await get("/fonts/aspekta.woff2", "gzip")).encoding).toBeNull(); // compressed already
+});
+
+test("a page that only takes what changed has what a full download gives, also after a restart", async () => {
+  const { d, url, state } = await open();
+  const again = serve(d.dir, { port: 0, host: "127.0.0.1" }); // the same board after a restart: it remembers no page
+  servers.push(again);
+  // The page's own function, so the two sides are tested together.
+  const source = readFileSync(join(import.meta.dir, "..", "src", "ui.html"), "utf8").match(/^function patched\([\s\S]*?^}\nfunction sum\([\s\S]*?^}/m)![0];
+  const patched = new Function(`${source}; return patched`)() as (was: any, j: any) => any;
+  const pike = { name: "pike", human: false };
+  const same = async (page: any) => {
+    const strip = ({ id: _, ...rest }: any) => rest;
+    expect(strip(page)).toEqual(strip(await state()));
+  };
+  const poll = async (was: any, at = url) => {
+    const j = (await (await fetch(`${at}/api/state?rev=${encodeURIComponent(was.rev)}&have=${was.id}`)).json()) as any;
+    const page = patched(was, structuredClone(j));
+    await same(page);
+    return { page, j };
+  };
+
+  const first = says("pike", "one", d).id, second = says("pike", "two", d).id;
+  let page = await state();
+  const old = page; // a second tab, which polls less often
+  const steps: (() => unknown)[] = [
+    () => says("pike", "a reply moves its thread to the end", d, first),
+    () => board.claim(d.db, pike, second), // changes a row in the middle
+    () => board.tag(d.db, pike, second, ["ui"]),
+    () => board.post(d.db, pike, { kind: "question", body: "Which one?" }),
+    () => board.resolve(d.db, pike, second, "done"),
+    () => board.archive(d.db, pike, first),
+    d.db.transaction(() => { for (let i = 0; i < 250; i++) board.post(d.db, pike, { kind: "update", body: `update ${i}` }); }), // more than the inbox shows, so old rows fall off
+  ];
+  for (const step of steps) {
+    step();
+    const { page: next, j } = await poll(page);
+    expect(j.delta).toBeDefined();
+    page = next;
+  }
+  await poll(old);
+  // A write answers in the same way.
+  const res = await fetch(`${url}/api/post`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ body: "mine", have: page.id }) });
+  const { state: j } = (await res.json()) as any;
+  expect(j.delta.threads.filter((row: unknown) => typeof row !== "number").length).toBe(1); // only the new thread is sent
+  await same((page = patched(page, j)));
+
+  // A wrong or lost change never reaches the reader: the page keeps the board it had, and the next poll brings all of it.
+  const third = says("pike", "three", d).id;
+  const good = (await (await fetch(`${url}/api/state?rev=&have=${page.id}`)).json()) as any;
+  const wrong: Record<string, (j: any) => void> = {
+    "a row changed": (j) => (j.delta.threads.at(-1).state = "claimed"),
+    "a row missing": (j) => j.delta.threads.pop(),
+    "two rows swapped": (j) => j.delta.threads.reverse(),
+    "a row from the wrong place": (j) => (j.delta.threads[0] = 1),
+    "a row that was never there": (j) => (j.delta.threads[0] = 9999),
+    "a list missing": (j) => delete j.delta.threads,
+  };
+  for (const [what, spoil] of Object.entries(wrong)) {
+    const bad = structuredClone(good);
+    spoil(bad);
+    const kept = patched(page, bad);
+    expect([what, kept.threads]).toEqual([what, page.threads]);
+    expect([what, (await poll(kept)).j.delta]).toEqual([what, undefined]);
+  }
+  // The same when the page's own board is not what the server remembers of it, as after a lost change.
+  const stray = patched({ ...page, threads: page.threads.slice(1) }, structuredClone(good));
+  expect((await poll(stray)).page.threads.at(-1).id).toBe(third);
+
+  says("pike", "posted while it restarted", d);
+  expect((await poll(page, `http://127.0.0.1:${again.port}`)).j.delta).toBeUndefined();
+});
+
+test("a changed list is what a full redraw gives, and rows that did not change keep their elements", () => {
+  // The page's own function, on the few parts of the DOM it uses.
+  type Node = { html: string; in: List | null; remove(): void; readonly nextSibling: Node | null };
+  class List {
+    childNodes: Node[] = [];
+    set innerHTML(html: string) {
+      this.childNodes = (html.match(/<p>.*?<\/p>/g) ?? []).map((html) => ({
+        html, in: this as List | null,
+        remove() { this.in?.childNodes.splice(this.in.childNodes.indexOf(this), 1); this.in = null; },
+        get nextSibling(): Node | null { return this.in?.childNodes[this.in.childNodes.indexOf(this) + 1] ?? null; },
+      }));
+    }
+    get firstChild() { return this.childNodes[0] ?? null; }
+    insertBefore(node: Node, at: Node | null) {
+      node.remove();
+      this.childNodes.splice(at ? this.childNodes.indexOf(at) : this.childNodes.length, 0, node);
+      node.in = this;
+    }
+  }
+  const source = readFileSync(join(import.meta.dir, "..", "src", "ui.html"), "utf8").match(/^function patchRows\([\s\S]*?^}/m)![0];
+  const patchRows = new Function("mold", `${source}; return patchRows`)(new List()) as (el: List, was: unknown, rows: unknown) => boolean;
+  const p = (letters: string) => [...letters].map((x) => `<p>${x}</p>`);
+  const draw = (was: string) => { const el = new List(); el.innerHTML = p(was).join(""); return el; };
+  const cases = { "a new row on top": ["abc", "xabc", 3], "a row changed": ["abc", "axc", 2], "a row changed and moved up": ["abcd", "xabd", 3], "a row gone": ["abc", "ac", 2],
+    "the same rows in another order": ["abcd", "dcba", 4], "the same row twice": ["aab", "xaaab", 3], "one of two the same gone": ["aba", "ab", 2], "most of it at once": ["abcdef", "xfyyb", 2] } as const;
+  for (const [what, [was, rows, stay]] of Object.entries(cases)) {
+    const el = draw(was), before = [...el.childNodes];
+    expect([what, patchRows(el, p(was), p(rows))]).toEqual([what, true]);
+    expect([what, el.childNodes.map((n) => n.html)]).toEqual([what, p(rows)]);
+    expect([what, el.childNodes.filter((n) => before.includes(n)).length]).toEqual([what, stay]);
+  }
+  // Left alone, for a full redraw: nothing stays, or was or becomes no list, or the rows are not one element each.
+  for (const [was, rows] of [[p("abc"), p("xyz")], [p("abc"), []], [p("abc"), "<p>none</p>"], ["abc", p("abc")], [undefined, p("abc")], [p("ab"), p("abx")], [p("abc"), [...p("ab"), "<p>x</p><p>y</p>"]]]) {
+    const el = draw("abc"), before = [...el.childNodes];
+    expect(patchRows(el, was, rows)).toBe(false);
+    expect(el.childNodes).toEqual(before);
+  }
+});
+
+test("a row's HTML is made once, and again for a changed row, for anything else it shows, and on another day", () => {
+  const source = readFileSync(join(import.meta.dir, "..", "src", "ui.html"), "utf8");
+  const code = [/^const same = .*$/m, /^let day = .*$/m, /^function once\([\s\S]*?^}/m].map((part) => source.match(part)![0]).join("\n");
+  const { once, setDay } = new Function(`${code}; return { once, setDay: (d) => (day = d) }`)() as { once: (make: (row: any, ...on: any[]) => string) => (row: any, ...on: any[]) => string; setDay: (d: string) => void };
+  let made = 0;
+  const html = once((row, here, to) => `${++made} ${row.body} ${here} ${to}`), row = { body: "one" }, twin = { body: "one" };
+  setDay("Fri");
+  expect(html(row, false, "")).toBe("1 one false ");
+  expect(html(row, false, "")).toBe("1 one false ");
+  expect(html({ ...row, body: "two" }, false, "")).toBe("2 two false ");
+  expect(html(twin, false, "")).toBe("3 one false ");
+  expect(html(row, true, "")).toBe("4 one true ");
+  expect(html(row, true, "Updates")).toBe("5 one true Updates");
+  setDay("Sat");
+  expect(html(row, true, "Updates")).toBe("6 one true Updates");
+  expect(html(row, true, "Updates")).toBe("6 one true Updates");
+
+  // A thread fetched again: only the messages that did not change stay the same objects.
+  const threads = new Map(), hold = new Function("threads", `${source.match(/^function hold\([\s\S]*?^}/m)![0]}; return hold`)(threads) as (id: number, msgs: unknown[]) => void;
+  const was = [{ id: 1, tags: ["ui"] }, { id: 2, kind: "question" }, { id: 3, tags: [] }], now = [{ id: 1, tags: ["ui", "bug"] }, { id: 2, kind: "update" }, { id: 3, tags: [] }, { id: 4 }];
+  hold(1, was);
+  hold(1, structuredClone(now));
+  expect(threads.get(1)).toEqual(now);
+  expect(threads.get(1).map((m: unknown) => (was as unknown[]).includes(m))).toEqual([false, false, true, false]);
+});
+
 test("writes act as the human: post, reply, resolve with a note, archive, mark seen", async () => {
   const { d, send, state } = await open();
   const human = (await state()).human;
@@ -108,6 +313,21 @@ test("writes act as the human: post, reply, resolve with a note, archive, mark s
   expect(moved.state.inbox.map((m: any) => [m.id, m.update])).toEqual([[ask, true]]);
   expect(moved.thread[0].for_human).toBe("update");
   expect((await send("/api/kind", { id: ask, kind: "spam" })).status).toBe(400);
+});
+
+if (process.platform === "linux") test("the page is told a write is saved only once it is synced, and hears of a sync that failed", async () => {
+  const { d, send } = await open();
+  const failed = `${paths(d.dir).db}-wal-unsynced`; // while it is there, a sync empties the WAL and removes it
+  writeFileSync(failed, "");
+  const all = await Promise.all(["one", "two", "three"].map((body) => send("/api/post", { body })));
+  expect(all.map((r) => r.status)).toEqual([200, 200, 200]);
+  expect(existsSync(failed)).toBe(false);
+  mkdirSync(failed); // it can't be removed, as on a disk that goes on failing
+  const lost = await send("/api/post", { body: "four" });
+  expect(lost.status).toBe(500);
+  expect(((await lost.json()) as any).error).toContain("on the board, so don't send it again");
+  rmdirSync(failed);
+  expect((await send("/api/post", { body: "five" })).status).toBe(200);
 });
 
 test("search takes the page's filters and marks the matches", async () => {
@@ -197,6 +417,11 @@ test("an agent's page: what it is, what woke its run, the newest output, what it
   const team = (await state()).agents;
   expect(team.find((a: any) => a.name === "quagga")).toMatchObject({ kind: "lead", about: "Just one line without a full stop" });
   expect(team.find((a: any) => a.name === "pike")).toMatchObject({ kind: "member", about: "You are a builder on a software team. You write the code.", run: live, model: expect.any(String) });
+  // A full stop inside a word ends no sentence, and a second sentence without an end is left out.
+  for (const [text, about] of [["Runs v1.2, e.g. as a daemon. Then stops.", "Runs v1.2, e.g. as a daemon."], ["One. A second without an end", "One."]] as const) {
+    writeFileSync(paths(d.dir).persona("quagga"), text);
+    expect((await state()).agents.find((a: any) => a.name === "quagga").about).toBe(about);
+  }
 
   const a = await get("/api/agent/pike");
   expect(a.woke).toEqual([{ reason: "mention", msg: expect.objectContaining({ id: ask.id, body: "@pike look at this" }) }]);
@@ -214,6 +439,65 @@ test("an agent's page: what it is, what woke its run, the newest output, what it
   expect((await get("/api/agent/quagga")).live).toBeNull(); // not running
   expect((await get("/api/agent/nobody")).status).toBe(400);
   expect((await get("/api/run/999")).status).toBe(400);
+});
+
+test("a run's page follows its log as it grows, is cut short or is replaced, and shows what a full read would", async () => {
+  const { d, url } = await open();
+  const event = (text: string) => JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } }) + "\n";
+  // The page asks with what it holds and joins the answer to it, here with the page's own function.
+  const source = readFileSync(join(import.meta.dir, "..", "src", "ui.html"), "utf8");
+  const joined = new Function(`${source.match(/^const joined = .*$/m)![0]} return joined;`)() as (had: any, t: any) => any;
+  const item = (text: string) => JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } }) + "\n";
+  for (const [harness, line] of [["claude-code", event], ["codex", item], ["command", (t: string) => t + "\n"]] as const) {
+    const id = Number(d.db.run("INSERT INTO runs (agent, harness, started_at, status) VALUES ('pike', ?, ?, 'running')", [harness, new Date().toISOString()]).lastInsertRowid);
+    const log = paths(d.dir).run("pike", id, "jsonl");
+    mkdirSync(dirname(log), { recursive: true });
+    // The agent's page and the run's page ask by turns, for 30 lines and for 300, each with what it holds and without.
+    let short: any = {}, long: any = {}, sent = 0;
+    const same = async (last?: string) => {
+      const whole = transcript(d.db, d.dir, String(id), 300), end = transcript(d.db, d.dir, String(id), 30);
+      if (last !== undefined) expect(whole.lines.at(-1)).toBe(last);
+      const a = (await (await fetch(`${url}/api/agent/pike`)).json()) as any, r = (await (await fetch(`${url}/api/run/${id}`)).json()) as any;
+      expect([a.live.lines, a.live.omitted]).toEqual([end.lines, end.omitted!]);
+      expect([r.lines, r.omitted]).toEqual([whole.lines, whole.omitted!]);
+      const more = (await (await fetch(`${url}/api/run/${id}?have=${long.have}`)).json()) as any;
+      short = joined(short, ((await (await fetch(`${url}/api/agent/pike?have=${short.have}`)).json()) as any).live);
+      long = joined(long, more);
+      sent = more.lines.length;
+      expect([short.lines, short.omitted]).toEqual([end.lines, end.omitted!]);
+      expect([long.lines, long.omitted]).toEqual([whole.lines, whole.omitted!]);
+    };
+    await same(); // no log yet
+    writeFileSync(log, "");
+    await same();
+    const zebra = Buffer.from(line("a zebra 🦓"));
+    for (let i = 0; i < zebra.length; i += 5) {
+      appendFileSync(log, zebra.subarray(i, i + 5)); // a line half written, and cut inside a character
+      await same();
+    }
+    await same("a zebra 🦓");
+    appendFileSync(log, Array.from({ length: 400 }, (_, i) => line(`step ${i}`)).join("") + "\n");
+    await same("step 399"); // more than the page shows, since it last asked
+    await same();
+    expect(sent).toBe(0); // no news, no lines
+    appendFileSync(log, line("one more"));
+    await same("one more");
+    expect(sent).toBe(1);
+    appendFileSync(log, '{"text":');
+    await same();
+    appendFileSync(log, '""}\n'); // what a command prints can show half written, and be nothing once finished
+    await same("one more");
+    writeFileSync(log, line("cut short"));
+    await same("cut short");
+    writeFileSync(log, line("another log") + line("longer than the one before"));
+    await same("longer than the one before");
+    rmSync(log);
+    await same();
+    writeFileSync(log, line("back") + "no newline at the end");
+    d.db.run("UPDATE runs SET status = 'ok' WHERE id = ?", [id]);
+    const r = (await (await fetch(`${url}/api/run/${id}`)).json()) as any;
+    expect([r.run.status, r.lines, r.omitted]).toEqual(["ok", ["back", "no newline at the end"], 0]);
+  }
 });
 
 test("an agent's page shows the files in its notes folder, index.md first, and nothing from outside it", async () => {

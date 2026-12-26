@@ -4,15 +4,17 @@
 import type { Database } from "bun:sqlite";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { constants, crc32, deflateRawSync } from "node:zlib";
 import { getAgent, roster } from "./agents";
 import * as board from "./board";
-import { getMeta, openDb } from "./db";
+import { getMeta, openDb, synced } from "./db";
 import { Fail, fail, paths } from "./dir";
 import aspekta from "./fonts/AspektaVF.woff2" with { type: "file" };
 import geistMono from "./fonts/GeistMono.woff2" with { type: "file" };
 import { agentConf, appliedFormula } from "./formula";
+import { changed } from "./notice";
 import { supervisorPid } from "./supervisor";
-import { transcript } from "./transcript";
+import { follow } from "./transcript";
 import page from "./ui.html" with { type: "text" };
 import { spentToday } from "./wakes";
 
@@ -24,12 +26,14 @@ const BUILD = Bun.hash(ui).toString(36);
 
 const one = (db: Database, sql: string) => Object.values(db.query(sql).get() as Record<string, unknown>).join(".");
 
-/** A short string that changes whenever anything the page shows could have changed. */
+/** A short string that changes whenever anything the page shows could have changed. Every open tab asks for it every two seconds. */
 function revision(db: Database, dir: string): string {
   return [
     one(db, "SELECT coalesce(max(id), 0) FROM messages"),
-    one(db, "SELECT coalesce(max(id), 0), coalesce(group_concat(CASE status WHEN 'running' THEN id END), '') FROM runs"),
-    one(db, "SELECT coalesce(max(id), 0), count(CASE status WHEN 'pending' THEN 1 END) FROM wakes"),
+    one(db, "SELECT coalesce(max(id), 0) FROM runs"),
+    one(db, "SELECT coalesce(group_concat(id), '') FROM runs WHERE status = 'running'"),
+    one(db, "SELECT coalesce(max(id), 0) FROM wakes"),
+    one(db, "SELECT count(*) FROM wakes WHERE status = 'pending'"),
     getMeta(db, "goal_at"),
     getMeta(db, "formula_at"),
     existsSync(paths(dir).paused) ? "p" : "",
@@ -38,10 +42,15 @@ function revision(db: Database, dir: string): string {
   ].join("|");
 }
 
+/** What a list shows of a message: its first line that isn't blank. */
+const line = (body: string) => body.split("\n").find((l) => l.trim()) ?? "";
+
+let last = Date.now() * 1000; // the newest state's id; later states have higher ones, also after a restart
 function state(db: Database, dir: string, rev = revision(db, dir)) {
   const f = appliedFormula(db);
   const human: board.Who = { name: f.human, human: true };
   return {
+    id: ++last,
     rev,
     build: BUILD,
     dazzle: f.name,
@@ -54,19 +63,23 @@ function state(db: Database, dir: string, rev = revision(db, dir)) {
     goal: getMeta(db, "goal"),
     rules: f.rules,
     agents: team(db, dir),
-    threads: board.read(db, human, { state: "any", all: true, limit: 500 }).msgs,
-    inbox: board.inbox(db, false, 200),
-    log: board.read(db, human, { channel: "log", limit: 200 }).msgs,
+    // Only what the lists show: a thread's page asks for its messages, and the log's page for the log.
+    threads: board.messages(db, human, { state: "any", all: true, limit: 500 }).map(({ id, channel, body, state, claimed_by, tags, replies, last_id, last_at }) => ({ id, channel, body: line(body), state, claimed_by, tags, replies, last_id, last_at })),
+    inbox: board.inbox(db, false, 200).map((m) => ({ ...m, body: line(m.body) })),
   };
 }
 
-const thread = (db: Database, id: number) => board.read(db, { name: "", human: true }, { thread: id, limit: 5000 }).msgs;
+/** The log's last 200 entries, those after `after` only: entries never change, so a page keeps the ones it has. */
+const logAfter = (db: Database, after: number) => board.messages(db, { name: "", human: true }, { channel: "log", limit: 200 }).filter((m) => m.id > after);
+
+const thread = (db: Database, id: number) => board.messages(db, { name: "", human: true }, { thread: id, limit: 5000 });
 
 /** What a persona says the agent is for: the first two sentences of its first paragraph that isn't a heading. */
 function about(persona: string): string {
   const first = persona.split(/\n\s*\n/).find((p) => p.trim() && !p.trim().startsWith("#")) ?? "";
   const text = first.replace(/\s+/g, " ").trim();
-  return (text.match(/[^.!?]+[.!?]+(?=\s|$)/g) ?? [text]).slice(0, 2).join("").trim();
+  // Anchored and read once: a search for each sentence starts again at every character of a list without a full stop.
+  return text.match(/^.*?[.!?](?=\s|$)(?:.*?[.!?](?=\s|$))?/)?.[0] ?? text;
 }
 
 /** The roster, with what each agent is (lead, or its persona's name, such as builder), what that role is for, and its model. */
@@ -81,12 +94,6 @@ function team(db: Database, dir: string) {
       model: agentConf(f, a).model ?? "",
     };
   });
-}
-
-/** A run's output as `dazzle transcript --tail` gives it, without the prompt. */
-function output(db: Database, dir: string, run: number, tail: number) {
-  const { prompt: _, ...t } = transcript(db, dir, String(run), tail);
-  return t;
 }
 
 const NOTE_CHARS = 100_000; // a note longer than this is cut short on the page
@@ -111,7 +118,7 @@ function notes(dir: string, name: string): { file: string; text: string }[] {
 }
 
 /** One agent: what it is doing now and what woke it, the threads it holds, its persona, notes and runs. */
-function agent(db: Database, dir: string, name: string) {
+function agent(db: Database, dir: string, name: string, have: string | null) {
   const a = getAgent(db, name) ?? fail(`no agent named ${name}`);
   const now = team(db, dir).find((r) => r.name === name) ?? null;
   const woke = now?.run
@@ -123,8 +130,8 @@ function agent(db: Database, dir: string, name: string) {
   const persona = paths(dir).persona(name);
   return {
     name, status: a.status, now, woke,
-    live: now?.run ? output(db, dir, now.run, 30) : null,
-    holds: board.read(db, { name, human: false }, { state: "mine", limit: 100 }).msgs,
+    live: now?.run ? follow(db, dir, now.run, 30, have) : null,
+    holds: board.messages(db, { name, human: false }, { state: "mine", limit: 100 }),
     persona: existsSync(persona) ? readFileSync(persona, "utf8") : "",
     notes: notes(dir, name),
     runs: db.query("SELECT id, status, started_at, ended_at, usd, summary FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 100").all(name),
@@ -141,15 +148,102 @@ function search(db: Database, q: URLSearchParams) {
   return board.search(db, { name: appliedFormula(db).human, human: true }, q.get("q") ?? "", f, ["\u0001", "\u0002"]);
 }
 
+type State = ReturnType<typeof state>;
+/** What is remembered of a state a page was sent: a hash of each part, and of each row of a list. */
+type Print = Record<string, unknown>;
+const hash = (v: unknown) => Bun.hash(JSON.stringify(v));
+const print = (s: State): Print => Object.fromEntries(Object.entries(s).map(([k, v]) => [k, Array.isArray(v) ? v.map(hash) : hash(v)]));
+
+/**
+ * What changed in state `s`, printed as `now`, for a page that has the state printed as `was`. In a
+ * list, a row the page already has is given as its place in the old list, so the page ends up with
+ * the same rows in the same order.
+ */
+function delta(s: State, now: Print, was: Print) {
+  const d: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(s)) {
+    if (Bun.deepEquals(now[k], was[k])) continue;
+    const at = new Map(Array.isArray(v) ? (was[k] as unknown[]).map((h, i) => [h, i]) : []);
+    d[k] = Array.isArray(v) ? v.map((row, i) => at.get((now[k] as unknown[])[i]) ?? row) : v;
+  }
+  return { delta: d, sum: sum(JSON.stringify(s)) };
+}
+/** The page works this out from what it put together, and asks for the whole state if it differs. The same function is in ui.html. */
+function sum(text: string): number {
+  let h = 0;
+  for (let i = 0; i < text.length; i++) h = (Math.imul(h, 31) + text.charCodeAt(i)) | 0;
+  return h;
+}
+
+const HOLD_MS = 30_000; // how long a page's question waits for news
+const HELD_PER_CLIENT = 4; // of the six connections a browser allows itself, so that the rest stay free for threads and posts
+
+const takesGzip = (req: Request) => /\bgzip\b(?!\s*;\s*q=0(\.0*)?\s*(,|$))/i.test(req.headers.get("accept-encoding") ?? "");
+/** Text, gzipped for a client that takes it: the one encoding browsers also take over plain http. Under 1 KB there is nothing to gain. */
+function answer(req: Request, text: string, type: string, status = 200) {
+  const headers: Record<string, string> = { "content-type": type, "cache-control": "no-store", vary: "accept-encoding" };
+  if (text.length < 1000 || !takesGzip(req)) return new Response(text, { status, headers });
+  return new Response(Bun.gzipSync(text), { status, headers: { ...headers, "content-encoding": "gzip" } });
+}
+
+// Gzip in pieces, for an answer that begins before its text is known: a space, more spaces, then the end.
+// By hand, because zlib's own stream spends more CPU on one space than a new question costs.
+const SPACE = deflateRawSync(" ", { finishFlush: constants.Z_SYNC_FLUSH }), GZIP_START = Buffer.concat([Bun.gzipSync("").subarray(0, 10), SPACE]);
+function gzipEnd(spaces: number, text: string) {
+  const all = Buffer.from(" ".repeat(spaces) + text), sums = Buffer.alloc(8);
+  sums.writeUInt32LE(all.length, sums.writeUInt32LE(crc32(all)));
+  return Buffer.concat([deflateRawSync(text), sums]);
+}
+
 export function serve(dir: string, o: { port: number; host: string }) {
   const db = openDb(paths(dir).db);
-  const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+  const sent = new Map<number, Print>(); // the last 20 states sent, by id: enough for every open tab
+  /** The state now: only what changed for a page that says it has state `have`, if that one is remembered. */
+  const news = (have = 0, rev?: string) => {
+    const s = state(db, dir, rev), now = print(s), was = sent.get(have);
+    if (sent.set(s.id, now).size > 20) sent.delete(sent.keys().next().value!);
+    return was ? delta(s, now, was) : s;
+  };
+
+  // One watch on the board for all held questions, while there are any. The bell rings when the board may have
+  // changed, and every 2 s for what is not on the board: a pause, or the supervisor going down.
+  const held = new Map<Request, string>(); // with the client's address
+  let bell = Promise.withResolvers<void>(), watching = false;
+  const ring = () => (bell.resolve(), (bell = Promise.withResolvers()));
+  const watchBoard = async () => {
+    if (watching) return;
+    watching = true;
+    const clock = setInterval(ring, 2000);
+    for (; held.size; ring()) await changed(dir, db, HOLD_MS);
+    clearInterval(clock);
+    watching = false;
+  };
+  /** Answers, gzipped, once the revision is no longer `rev`, or with nothing when the time is up. Until then a space, which JSON allows, says at every bell that the line is alive. */
+  const hold = (req: Request, client: string, rev: string, have: number) => {
+    const end = Date.now() + HOLD_MS;
+    let spaces = 1;
+    held.set(req, client);
+    watchBoard();
+    return new ReadableStream({
+      start: (out) => out.enqueue(GZIP_START),
+      async pull(out) {
+        await bell.promise;
+        if (!held.delete(req)) return;
+        const now = revision(db, dir);
+        if (now === rev && Date.now() < end) return held.set(req, client), out.enqueue(SPACE), void spaces++;
+        out.enqueue(gzipEnd(spaces, now === rev ? "" : JSON.stringify(news(have, now))));
+        out.close();
+      },
+      cancel: () => void held.delete(req), // the tab is gone
+    });
+  };
 
   return Bun.serve({
     hostname: o.host,
     port: o.port,
-    async fetch(req) {
+    async fetch(req, server) {
       const url = new URL(req.url);
+      const json = (data: unknown, status = 200) => answer(req, JSON.stringify(data), "application/json", status);
       // Bound to this machine only, a request must also be addressed to this machine: that stops
       // another site from reaching the page through a hostname that resolves here.
       if (LOCAL.has(o.host) && !LOCAL.has(url.hostname)) return new Response("not found", { status: 404 });
@@ -157,22 +251,27 @@ export function serve(dir: string, o: { port: number; host: string }) {
         if (req.method === "GET") {
           if (url.pathname === "/") {
             // The first paint already has the board in it, so nothing loads in or shifts.
-            const boot = JSON.stringify(state(db, dir)).replace(/</g, "\\u003c");
-            return new Response(ui.replace("/*STATE*/null", () => boot), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+            const boot = JSON.stringify(news()).replace(/</g, "\\u003c");
+            return answer(req, ui.replace("/*STATE*/null", () => boot), "text/html; charset=utf-8");
           }
           const font = FONTS[url.pathname];
           if (font) return new Response(Bun.file(font), { headers: { "content-type": "font/woff2", "cache-control": "public, max-age=31536000, immutable" } });
           if (url.pathname === "/api/state") {
-            const rev = revision(db, dir);
-            return rev === url.searchParams.get("rev") ? new Response(null, { status: 204 }) : json(state(db, dir, rev));
+            const rev = revision(db, dir), have = Number(url.searchParams.get("have"));
+            if (rev !== url.searchParams.get("rev")) return json(news(have, rev));
+            const client = url.searchParams.has("wait") && takesGzip(req) && server.requestIP(req)?.address;
+            if (!client || [...held.values()].filter((c) => c === client).length >= HELD_PER_CLIENT) return new Response(null, { status: 204 });
+            return new Response(hold(req, client, rev, have), { headers: { "content-type": "application/json", "cache-control": "no-store", "content-encoding": "gzip", "x-accel-buffering": "no" } }); // nginx: hand it on as it comes
           }
           const m = url.pathname.match(/^\/api\/thread\/(\d+)$/);
           if (m) return json(thread(db, Number(m[1])));
+          if (url.pathname === "/api/log") return json(logAfter(db, Number(url.searchParams.get("after"))));
           if (url.pathname === "/api/search") return json(search(db, url.searchParams));
+          const have = url.searchParams.get("have"); // the output lines the page already holds
           const who = url.pathname.match(/^\/api\/agent\/([a-z][a-z0-9_-]*)$/);
-          if (who) return json(agent(db, dir, who[1]!));
+          if (who) return json(agent(db, dir, who[1]!, have));
           const run = url.pathname.match(/^\/api\/run\/(\d+)$/);
-          if (run) return json(output(db, dir, Number(run[1]), 300));
+          if (run) return json(follow(db, dir, Number(run[1]), 300, have));
           return new Response("not found", { status: 404 });
         }
         if (req.method !== "POST") return new Response("method not allowed", { status: 405 });
@@ -180,7 +279,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
         // Writes act as the human. Requiring JSON from our own origin keeps other sites' forms out.
         const origin = req.headers.get("origin");
         if (!req.headers.get("content-type")?.startsWith("application/json") || (origin && new URL(origin).host !== url.host)) return json({ error: "writes must come from this page" }, 403);
-        const b = (await req.json()) as { channel?: string; body?: string; id?: number; note?: string; ids?: number[]; kind?: board.Kind };
+        const b = (await req.json()) as { channel?: string; body?: string; id?: number; note?: string; ids?: number[]; kind?: board.Kind; have?: number };
         const human: board.Who = { name: appliedFormula(db).human, human: true };
         const id = () => b.id as number; // getMsg refuses anything that is not a message ID
         const act: Record<string, () => unknown> = {
@@ -197,8 +296,10 @@ export function serve(dir: string, o: { port: number; host: string }) {
         const run = act[url.pathname];
         if (!run) return new Response("not found", { status: 404 });
         const result = run() as board.Msg | undefined;
+        ring(); // the watch does not see what this process writes
+        await synced(db);
         // Answer with the new state, and the thread just touched, so the page updates at once.
-        return json({ state: state(db, dir), id: result?.id, thread: result ? thread(db, result.id) : undefined });
+        return json({ state: news(b.have), id: result?.id, thread: result ? thread(db, result.id) : undefined });
       } catch (e) {
         if (e instanceof Fail) return json({ error: e.message }, 400);
         console.error(e);

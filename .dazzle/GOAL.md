@@ -20,7 +20,7 @@ relies on breaks. No test for what the type checker, Bun or the browser already
 guarantee, none that repeats the code's own logic, looks at private state or
 which helper ran, covers code that is gone, or duplicates another.
 
-Done means: `bun run test` and `bunx tsc --noEmit` pass, the work is merged into
+Done means: `bun run test` and `bun check` pass, the work is merged into
 `master` and pushed to `origin`, and the human has been told in the updates
 channel, in a few plain lines, what they can now do. A small change lands in
 minutes.

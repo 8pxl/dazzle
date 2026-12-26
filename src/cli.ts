@@ -5,11 +5,12 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { type Agent, freshStart, getAgent, hire, retire, roster, token, workspace } from "./agents";
 import * as board from "./board";
-import { getMeta, openDb } from "./db";
+import { getMeta, openDb, sync } from "./db";
 import { Fail, fail, findDir, paths, registered } from "./dir";
 import { agentConf, appliedFormula, type Formula } from "./formula";
 import memberGuide from "./guide/member.md" with { type: "text" };
 import operatorGuide from "./guide/operator.md" with { type: "text" };
+import { changed } from "./notice";
 import { duration, fmtDuration, fmtTime, parseWhen } from "./time";
 import { fromHuman, overBudget, pushable, setTimer, spentToday, waiting } from "./wakes";
 
@@ -59,6 +60,7 @@ function live(c: Ctx): boolean {
 }
 
 function emit(data: unknown, text: string): void {
+  if (cached) sync(cached.db); // whoever reads this may act on it before the command has exited
   console.log(json ? JSON.stringify(data, null, 2) : text);
 }
 
@@ -83,6 +85,7 @@ function kindArg(a: Args): board.Kind | undefined {
 
 function posted(m: board.Msg & { unknown: string[] }, verb: string, idOnly: boolean): void {
   if (idOnly) {
+    sync(cached!.db);
     machine = true;
     return console.log(m.id);
   }
@@ -379,7 +382,7 @@ const COMMANDS: Record<string, Cmd> = {
           return emit(msgs, [...fired, ...msgs.map(board.fmtMsg)].join("\n"));
         }
         if (Date.now() - t0 >= limit) return emit([], `Nothing arrived in ${a.f.timeout}. That means no answer yet, not a refusal.`);
-        await new Promise((r) => setTimeout(r, 1000));
+        await changed(c.dir, c.db, Math.min(1000, t0 + limit - Date.now()));
       }
     },
   },
@@ -404,6 +407,9 @@ const COMMANDS: Record<string, Cmd> = {
         setTimer(c.db, name, due ? due.toISOString() : null);
         board.log(c.db, `${name} ended run ${run.id}${due ? `, waking ${fmtTime(due.toISOString())}` : ""}: ${summary}`);
       }).immediate();
+      try {
+        writeFileSync(paths(c.dir).run(name, run.id, "slept"), ""); // for the harness, so that it can stop here: see the claude-code adapter
+      } catch {} // the run has slept all the same
       const next = due ? `at ${fmtTime(due.toISOString())}, or sooner on a mention` : "on a mention or your schedule";
       emit({ run: run.id, wakes_at: due?.toISOString() ?? null, fresh: !!a.f.fresh }, `Run ${run.id} is ended. You wake next ${next}${a.f.fresh ? ", in a new session" : ""}.\nStop now: don't run any more commands.`);
     },
@@ -599,7 +605,7 @@ const COMMANDS: Record<string, Cmd> = {
       const c = writable(ctx());
       if (!c.who.human && c.agent?.role !== "lead") fail("only the lead can retire an agent. Ask with @lead.");
       const name = (a._[0] ?? fail("missing the agent's name")).replace(/^@/, "");
-      retire(c.db, c.who.name, name, await textArg(a, 1, "the reason: dazzle retire NAME 'why'"));
+      retire(c.db, c.dir, c.who.name, name, await textArg(a, 1, "the reason: dazzle retire NAME 'why'"));
       emit({ retired: name }, `Retired ${name}.`);
     },
   },
@@ -666,9 +672,9 @@ async function main(): Promise<void> {
   // The human's own words, which an agent mustn't read past, are shown by their first line.
   if (!cached) return;
   const human = cached.formula.human;
-  // A run that takes messages while it works is handed the human's and the lead's there, so they
-  // reach it one way only and the footer leaves them out.
-  const pushed = live(cached) ? pushable(cached.db, cached.key, human, board.team(cached.db).lead).map((m) => m.id) : [];
+  // A run that takes messages while it works is handed these there, so they reach it one way only and
+  // the footer leaves them out.
+  const pushed = live(cached) ? pushable(cached.db, cached.key, cached.who.run!, human, board.team(cached.db).lead).map((m) => m.id) : [];
   const heard = cached.who.human ? [] : fromHuman(cached.db, cached.key, human).filter((m) => !pushed.includes(m.id));
   const w = waiting(cached.db, cached.key, [...heard.map((m) => m.id), ...pushed]);
   const n = w.reduce((sum, r) => sum + r.n, 0);

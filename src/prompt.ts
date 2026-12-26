@@ -91,7 +91,7 @@ function situation(db: Database, f: Formula, a: Agent, last: Prev | null, ids: n
       `SELECT r.id, r.body, r.state, r.claimed_by, r.created_at,
          max(coalesce(r.state_at, ''), (SELECT max(m.created_at) FROM messages m WHERE m.thread_id = r.id)) AS last
        FROM messages r WHERE r.id = r.thread_id AND r.state IN ('open', 'claimed') AND r.channel NOT IN (${NOT_WORK.map(() => "?").join(", ")})
-       ORDER BY last DESC`,
+       ORDER BY last DESC, r.id`,
     )
     .all(...NOT_WORK) as T[];
   const held = (r: T) => (r.state === "claimed" ? `claimed by ${r.claimed_by}` : "open, nobody has claimed it");

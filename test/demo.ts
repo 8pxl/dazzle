@@ -2,7 +2,7 @@
 //   dazzle init --template software-team && bun test/demo.ts .dazzle && dazzle serve
 // Nothing runs: the agents, their runs and their messages are all written straight to the board.
 import * as board from "../src/board";
-import { openDb, setMeta } from "../src/db";
+import { closeDb, openDb, setMeta } from "../src/db";
 import { paths } from "../src/dir";
 import { appliedFormula } from "../src/formula";
 
@@ -91,5 +91,5 @@ run(c.name, 300, 262, 2.05, "Reviewed the tide curve branch: three findings post
 run(lead.name, 14, null, 0, null);
 run(b.name, 47, null, 0, null);
 db.run("INSERT INTO wakes (agent, reason, due_at) VALUES (?, 'timer', ?)", [a.name, new Date(Date.now() + 38 * 60_000).toISOString()]);
-db.close();
+closeDb(db);
 console.log(`Seeded ${ids.length} messages into ${dir}.`);

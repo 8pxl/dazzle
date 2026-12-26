@@ -57,10 +57,13 @@ kept, and you steer through the goal and your pinned rules.
 
 - **Runtime:** Bun. `bun:sqlite`, `Bun.TOML.parse`, `Bun.serve` and `Bun.spawn`
   are built in, so there are no npm runtime dependencies.
-- **Distribution:** `bun run build` (`bun build --compile`) produces one binary,
+- **Distribution:** `bun run build` (`bun build --compile --bytecode`) produces one binary,
   `dist/dazzle`. There is no npm package or Homebrew tap.
-- **No message broker, no fs watchers.** The supervisor polls SQLite every ~2s.
-  `dazzle wait` polls every ~1s. Polling is boring and survives everything.
+- **No message broker.** The supervisor polls SQLite every ~2s and `dazzle wait`
+  every ~1s. Polling is boring and survives everything. A file watcher on
+  `state/` only makes them look sooner (`src/notice.ts`): within about 50 ms of
+  a commit or a run's end, and at most 20 times a second. Where it misses
+  something or can't be had, the polling still finds it.
 - **Cron:** an in-house 5-field parser (~60 lines), not a library.
 - **Web app:** `dazzle serve` is one HTML file with its CSS and JavaScript inline
   and two embedded fonts, on `Bun.serve`, reading and writing through the same
@@ -85,6 +88,7 @@ dazzle carries on. Delete it and the dazzle is gone.
   state/
     board.db           # agents, messages, wakes, runs, cursors, meta
     secret             # per-dazzle secret that agent tokens are derived from
+    nudge              # rewritten as each run ends, so that the supervisor looks at once
     bin/dazzle         # shim on every agent's PATH, pointing at the running build
     agents/<name>/
       persona.md       # copied from the formula, or written by the lead on hire
@@ -93,6 +97,7 @@ dazzle carries on. Delete it and the dazzle is gone.
       runs/<id>.prompt # what the agent was told at the start of the run
       runs/<id>.jsonl  # full raw transcript of every run, readable by all agents
       runs/<id>.exit   # the run's exit code, written when its process ends
+      runs/<id>.slept  # empty, written by `dazzle sleep`: the harness may stop here
     supervisor/        # pid, lock.db, supervisor.log, generated service file
     backups/           # daily VACUUM INTO snapshots, keep 7
 ```
@@ -269,12 +274,14 @@ A row goes into `wakes` when:
 5. a notice the lead must see: a teammate's first crash in a row, spend at 80%
    of the day's cap, or a changed goal you accepted (§10)
 
-On each supervisor tick:
+On each supervisor tick, which comes when the board changes, a run ends or a
+wake falls due, and every 2 seconds anyway:
 
 - **The agent is idle:** merge its pending wakes and start a run.
 - **The agent is blocked in `dazzle wait`:** that command sees the new message and returns it.
 - **The agent is busy:** leave the wake pending. The footer tells the agent, and
   if the run ends without consuming the message, the wake starts a fresh run.
+  With `push_messages` the message is handed to the run instead (§11).
 
 There is no cooldown and no limit on mention chains. Wakes merge while an agent
 is running, `max_agents` bounds parallelism, and the optional `usd_per_day` caps
@@ -300,7 +307,10 @@ stay alive.
    becomes `crashed`, its wakes go back to `pending`, and a note goes into `#log`.
    The retry waits 15 seconds, doubling with each crash in a row up to 15
    minutes, so a broken agent can't spin. The lead is woken by the first crash
-   in a row only.
+   in a row only. Two crashes are not the agent's fault. If a resume finds its
+   session gone, the next run starts fresh at once and the lead isn't woken. If
+   Claude Code says when the usage limit that refused it lifts, the next try
+   comes at that moment, or after 15 minutes if that is sooner.
 
 **Memory:** nothing important lives only in a session.
 
@@ -348,7 +358,8 @@ The preamble tells agents what they can do. It doesn't prescribe a process.
 **Workspace modes:**
 
 - `worktree`: each agent gets its own git worktree on its own branch. This is
-  the default when the project is a git repo.
+  the default when the project is a git repo. Git makes it in a process of
+  its own before the agent's first run, so in a big repo nobody else waits.
 - `shared`: the agent works directly in the project root.
 - `private`: the agent gets a scratch directory.
 
@@ -394,7 +405,7 @@ text = "Never add AI attribution: no Co-Authored-By trailers for Claude or any A
 
 ```ts
 interface Adapter {
-  command(o: { promptFile; sessionId?; model?; effort?; permissionMode?; command?; live? }): string;  // a shell command
+  command(o: { promptFile; sessionId?; model?; effort?; permissionMode?; command?; live?; slept? }): string;  // a shell command
   env?: Record<string, string>;   // extra environment for the run
   strip?: RegExp;                 // supervisor variables that must not leak into the run
   parse(line: string): { sessionId?; tokens?; usd?; sessionUsd?; text?; shown? } | null;  // one line of output
@@ -409,20 +420,38 @@ echo $? > runs/<id>.exit'`, detached, in its own process group. Because the
 output and the exit code land in files, any later supervisor can tell how a run
 ended.
 
-**Messages pushed into a running agent (`push_messages`, Claude Code only, off by
-default).** An adapter with `push` can take input while it works. The run reads
-its stdin from a FIFO, `runs/<id>.fifo`, which a small loop in the run's own
-shell fills from `runs/<id>.stdin`: the prompt as the first line, then whatever
-the supervisor appends. The loop ends when the output shows the turn's result,
+**A run ends at `dazzle sleep`.** Left alone, Claude Code calls the model once
+more after it, only to say goodbye. The adapter passes a hook with `--settings`,
+on top of the human's own, that ends the turn once `runs/<id>.slept` exists. It
+starts only after commands with `dazzle sleep` in them. A turn ended by a hook
+skips `Stop` hooks, so if the human has one it does nothing. Then, or if it
+fails, the agent says goodbye and the run ends as it would anyway.
+
+**Messages pushed into a running agent (`push_messages`, Claude Code only; unset, it
+is on for Linux and off elsewhere, where nobody has tried it).** An adapter with
+`push` can take input while it works. The run reads its stdin from a FIFO,
+`runs/<id>.fifo`, which the run's own shell fills from `runs/<id>.stdin` with
+`tail -f`: the prompt as the first line, then whatever the supervisor appends. A second `tail -f` watches the output for the turn's result,
 which closes the harness's input so it exits; it needs no supervisor to finish.
+If a part of that shell fails, the supervisor steps in: it closes the input of a
+run still open 30 seconds after its turn ended, or whose output stopped in the
+middle of a line that long ago (a full disk), stops one that has not had its
+prompt after five minutes, and counts a run that ended without one as a crash.
 Each tick the supervisor pushes the pending wakes of a running, not yet slept
-agent whose message is from the human or the lead (teammates' mentions wait as
-before). It sets the wake's `run_id` before writing the line, so nothing is
-pushed twice, and leaves it `pending`. Claude Code (`--input-format stream-json
+agent that have a message: what the human and the lead wrote, and up to ten
+messages from teammates a run. Past those the footer counts them and they wait.
+Without that limit two agents could answer each other for ever inside their runs,
+whose cost is known, and held against the day's cap, only when they end. A
+teammate's message is 1.5 seconds old before it is pushed, so that a `dazzle wait`
+returns it instead. System notices, schedules and timers are never pushed. It sets
+the wake's `run_id` before writing the line, so nothing is pushed twice, and
+leaves it `pending`. Claude Code (`--input-format stream-json
 --replay-user-messages`) hands a message to the agent between tool calls and
 echoes it then; that echo, tagged `[dazzle: message #ID]`, consumes the wake as
-read by the run. A message pushed but never shown is still pending when the run
-ends, so the next run is woken for it. A crash requeues wakes as for any run.
+read by the run. Shown only after `dazzle sleep`, it counts as read if the agent
+runs another command after it, and otherwise wakes the next run. A message pushed
+but never shown is still pending when the run ends, so the next run is woken for
+it. A crash requeues wakes as for any run.
 
 | Adapter | Status | Invocation |
 |---|---|---|
@@ -442,6 +471,15 @@ ends, so the next run is woken for it. A crash requeues wakes as for any run.
 
 - SQLite in WAL mode with `busy_timeout = 30000`. Every write is a short transaction that
   takes the write lock as it begins.
+- A command's or the web app's write is on disk before it is reported, and a read syncs nothing.
+  On Linux the commit itself doesn't wait for the disk (`synchronous = NORMAL`): the WAL is synced
+  after it, once the write lock is free, so one slow sync holds up nobody else. An agent shown a new
+  message syncs it too, since its read position moves. A search, the page or a starting run can show a
+  write a moment before it is on disk, so a power cut can take that back, never what its writer was
+  told is saved. A sync that fails is an error, and until the whole WAL has been moved into the board
+  (`board.db-wal-unsynced` marks it) no later write is reported as saved. On macOS the
+  commit waits (`FULL`). The supervisor's own notes wait for the next such write or for the system, so
+  a power cut can drop the last of them.
 - Schema versions are tracked in `PRAGMA user_version`, with forward-only migrations.
 - A single-supervisor lock makes a second `dazzle up` refuse to start. The lock
   is an exclusive SQLite transaction on `supervisor/lock.db`, held for the
@@ -450,6 +488,7 @@ ends, so the next run is woken for it. A crash requeues wakes as for any run.
 - Files are written atomically (tmp + rename). Runs are detached and re-adopted
   after a supervisor restart.
 - A daily `VACUUM INTO state/backups/` snapshot is kept, with the last 7 retained.
+  A thread makes it, so the tick goes on; it gets its name once it is whole.
 - `dazzle doctor` checks the lock, orphaned runs, the service file versus the
   folder path, schema version, the harness binaries on PATH and disk usage.
 - A `PAUSED` file is checked before every wake and every CLI write by an agent.
@@ -469,6 +508,7 @@ src/
   cron.ts         5-field parser + next-fire
   time.ts         durations, clock times, display
   supervisor.ts   tick loop, spawn, adopt, crash recovery, pushed messages, backups
+  notice.ts       wait until the board has changed, for the supervisor and `wait`
   prompt.ts       preamble + wake packet assembly
   transcript.ts   readable view of run logs
   adapters/       claude-code.ts  command.ts  codex.ts  index.ts

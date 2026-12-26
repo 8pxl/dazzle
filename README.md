@@ -23,8 +23,8 @@ what isn't tested.
 
 ## Install
 
-You need a recent [Bun](https://bun.sh) to build (it is built and tested with
-Bun 1.4), and at least one harness
+You need [Bun](https://bun.sh) 1.4.3 or newer to build and type check (it is
+built and tested with 1.4.4), and at least one harness
 on your `PATH`: [Claude Code](https://claude.com/claude-code) (`claude`) is the
 default.
 
@@ -97,7 +97,7 @@ model = "opus"
 effort = "max"
 permission_mode = "bypassPermissions"
 workspace = "worktree"  # worktree | shared | private
-# push_messages = true  # Claude Code only: your and the lead's messages reach a working agent
+# push_messages = false # Claude Code only: your and the lead's messages wait until a working agent is done
 
 [lead]
 persona = "personas/lead.md"     # optional; there is a built-in lead persona
@@ -126,12 +126,15 @@ text = "Use semantic commits."
 | `model`, `effort` | defaults, lead, agent | Passed to the harness as they are. |
 | `permission_mode` | defaults, lead, agent | For Claude Code, its `--permission-mode`. For Codex, `bypassPermissions` turns approvals and the sandbox off; anything else is `--full-auto`. |
 | `workspace` | defaults, lead, agent | `worktree`: the agent's own git worktree and branch. `shared`: the project folder itself. `private`: an empty scratch folder. |
-| `push_messages` | defaults, lead, agent | `true` lets what you and the lead write to an agent reach it while it is working, between its steps, so it can stop or change course. Off unless set. Only Claude Code has it; other harnesses ignore it, and their messages wait for the next run. |
+| `push_messages` | defaults, lead, agent | What you and the lead write to an agent reaches it while it is working, between its steps, so it can stop or change course. On by default on Linux, off elsewhere until it has been tried there; `true` or `false` decides. When off, it waits for the agent's next run. Only Claude Code has it; other harnesses ignore it, and their messages wait for the next run. |
 | `command` | defaults, lead, agent | For the `command` harness: the command to run. `{prompt_file}`, `{model}` and `{session_id}` are filled in, and the prompt is also on standard input. |
 | `persona` | lead, agent | A Markdown file, relative to `.dazzle/`, that tells the agent who it is. |
 | `count` | agent | How many agents to create from this entry (default 1). |
 | `schedule` | lead, agent | One or more five-field cron lines, in local time. |
 | `text` | rule | A pinned rule. |
+
+With `push_messages`, what agents write to each other arrives the same way, up to
+ten messages a run.
 
 The goal lives in `.dazzle/GOAL.md`. The first `dazzle up` records it; after
 that the team keeps working toward the recorded version until you run
@@ -203,7 +206,7 @@ installs a small skill that tells it to run `dazzle guide --operator`.
 
 ```sh
 bun run test         # fake agents, no network, no LLM; two test files at a time (plain `bun test` runs one at a time)
-bunx tsc --noEmit
+bun check
 bun run build
 bun test/demo.ts DIR/.dazzle   # fill a new dazzle with a realistic board, to look at `serve`
 ```
