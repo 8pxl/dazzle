@@ -786,6 +786,42 @@ async function fetchThread(id) {
   if (route().id === id || out.size) draw();
 }
 
+// ---- threads fetched ahead ----
+// The threads someone is likely to open next, the top of the index and the inbox's, are asked for before the tap, so
+// that it waits for nothing: eight at a time, so that on a slow line a tap on something else has little to wait for,
+// and none while it waits. After that only the new messages of those that grew are asked for.
+// If it fails, or the server finds a thread too long to send unasked, the tap asks, as for any other thread.
+const ahead = new Map(); // thread id -> its messages, none if it was too long; `upTo` is its last message when asked for
+let aheadOf = null; // the board they were last asked for
+const lastOf = (msgs) => msgs?.at(-1)?.id ?? 0;
+const newest = (id) => (lastOf(ahead.get(id)) > lastOf(threads.get(id)) ? ahead.get(id) : threads.get(id));
+async function fetchAhead() {
+  if (aheadOf === S || asking.has("ahead") || document.hidden || offline || document.readyState !== "complete" || navigator.connection?.saveData) return;
+  aheadOf = S;
+  const mail = new Set(S.inbox.map((m) => m.thread_id)), top = S.threads.filter((t) => t.state !== "archived").sort((a, b) => b.last_id - a.last_id);
+  const likely = new Map([...top.slice(0, 20), ...top.filter((t) => mail.has(t.id)).slice(0, 20)].map((t) => [t.id, t]));
+  for (const id of ahead.keys()) if (!likely.has(id)) ahead.delete(id);
+  const want = [...likely.values()].filter((t) => !asking.has(t.id) && lastOf(newest(t.id)) < t.last_id && ahead.get(t.id)?.upTo !== t.last_id).slice(0, 8);
+  if (!want.length) return;
+  asking.add("ahead"); // beside the threads being fetched
+  const rev = S.rev, had = want.map((t) => newest(t.id) || []);
+  try {
+    const res = await ask(`/api/ahead?threads=${want.map((t, i) => `${t.id}-${lastOf(had[i])}`)}`);
+    want.forEach((t, i) => {
+      const more = res.ok ? res.data.filter((m) => m.thread_id === t.id) : [];
+      ahead.set(t.id, Object.assign(more.length ? [...had[i], ...more] : [], { rev, upTo: t.last_id }));
+    });
+  } catch {
+    return; // asked again when the board changes
+  } finally {
+    asking.delete("ahead");
+  }
+  aheadOf = null; // there may be more
+  if (!frame || frame.hash !== location.hash) draw(); // a tap may be waiting for one of these
+  else fetchAhead();
+}
+addEventListener("load", fetchAhead); // not before the page and its fonts are here
+
 // ---- drawing, polling, writing ----
 // Fetch JSON, giving up once nothing has arrived for 10 seconds. A slow answer that keeps coming is waited for,
 // and from the second failed poll in a row the wait doubles, up to 40 seconds, so a server that is only slow gets to answer.
@@ -810,6 +846,9 @@ function draw() {
   const r = route();
   day = String(new Date()).replace(/\d+:\d+:\d+ /, "");
   if (r.view === "thread" || r.view === "message") {
+    // What was fetched ahead counts only while it has the newest message the board shows.
+    const known = S.threads.find((t) => t.id === r.id), early = newest(r.id);
+    if (known && early !== threads.get(r.id) && lastOf(early) >= known.last_id) threads.set(r.id, early);
     // A thread is drawn once its messages are here, so it appears whole instead of filling in.
     const msgs = threads.get(r.id);
     if (!msgs) return fetchThread(r.id), frame || chrome(r);
@@ -845,6 +884,7 @@ function draw() {
   if (r.view === "thread") settle(r.id, threads.get(r.id));
   if (r.view === "index") settle("new", S.threads);
   chrome(r);
+  fetchAhead();
 }
 // The board in an answer. It may hold only what changed since `was`, the board this page had when it
 // asked: a row that did not change is then given as its place in the old list. If the result is not
