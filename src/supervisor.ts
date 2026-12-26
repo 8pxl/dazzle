@@ -146,7 +146,7 @@ export class Supervisor {
   private minute = "";
   private lifts = new Map<number, number>(); // when the usage limit that refuses a run lifts
   private early = new Set<string>(); // agents whose last pause was cut short, to end as a limit lifts
-  private cut = new Set<number>(); // runs the machine went down under
+  private cut = new Set<number>(); // runs the machine went down under, which are not counted as crashes
 
   constructor(private dir: string) {
     this.p = paths(dir);
@@ -350,11 +350,12 @@ export class Supervisor {
         // A lost session is not counted and needs no pause: the fresh start that follows shows whether the agent works.
         const recent = this.db.query("SELECT * FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 16").all(r.agent) as Run[];
         const streak = recent.findIndex((x) => x.status !== "crashed");
-        const n = this.lostSession(recent[0]!) ? 0 : recent.slice(0, streak < 0 ? undefined : streak).filter((x) => !this.lostSession(x)).length;
-        let pause = n && Math.min(PAUSE_MS * 2 ** (n - 1), LONGEST_PAUSE_MS);
-        // The machine went down under it, which is not the agent's doing: it goes on at once. Unless it is the
+        const crashes = this.lostSession(recent[0]!) ? [] : recent.slice(0, streak < 0 ? undefined : streak).filter((x) => !this.lostSession(x)), n = crashes.length;
+        // The machine went down under it, which is not the agent's doing: it is not counted either. Unless it is the
         // second crash in a row, as an agent may be what brings the machine down.
-        if (n === 1 && code === null && this.cut.has(r.id)) pause = 0;
+        if (n > 1 || code !== null) this.cut.delete(r.id);
+        const counted = crashes.filter((x) => !this.cut.has(x.id)).length;
+        let pause = counted && Math.min(PAUSE_MS * 2 ** (counted - 1), LONGEST_PAUSE_MS);
         // Refused by a usage limit, the agent tries again the moment it lifts. Until then it tries at the slowest
         // pace: not faster, as each refused try leaves its prompt in the session, but not never, as a limit can be
         // lifted early. No pause is cut short twice in a row, so a limit that always says "soon" can't make a loop.

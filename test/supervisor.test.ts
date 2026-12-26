@@ -187,6 +187,64 @@ test("after the machine went down, the runs it cut off go on at once, but only t
   }
 });
 
+test("if the try made at once after the machine went down fails, the pauses start as after a first crash; if the machine goes down again, as after a second", async () => {
+  const d = await fake(`[ -f "$DAZZLE_DIR/offline" ] && exit 1\nsleep 60`, { agents: ["pike"] });
+  d.db.run("INSERT INTO meta (key, value) VALUES ('machine_start', '')");
+  const boot = () => {
+    d.db.run("UPDATE meta SET value = 'an earlier start' WHERE key = 'machine_start'");
+    const s = new Supervisor(d.dir);
+    s.say = () => {};
+    s.boot();
+    return s;
+  };
+  const last = () => runs(d, "pike").at(-1)!;
+  // How long the wake waits once the run is reaped, in seconds; 0 if the next run has taken it.
+  const pause = (s: Supervisor) => {
+    const { id } = last();
+    s.tick();
+    const { ended_at } = runs(d, "pike").find((r) => r.id === id)!, w = d.db.query("SELECT status, due_at FROM wakes WHERE agent = 'pike'").get() as { status: string; due_at: string };
+    return w.status === "taken" ? 0 : Math.round((Date.parse(w.due_at) - Date.parse(ended_at!)) / 1000);
+  };
+  const cutOff = () => {
+    d.db.run("INSERT INTO runs (agent, harness, started_at) VALUES ('pike', 'command', ?)", [new Date().toISOString()]);
+    d.db.run("DELETE FROM wakes WHERE agent = 'pike'");
+    d.db.run("INSERT INTO wakes (agent, reason, status, run_id, due_at) VALUES ('pike', 'schedule', 'taken', ?, ?)", [last().id, new Date().toISOString()]);
+  };
+  const ended = () => until(() => existsSync(paths(d.dir).run("pike", last().id, "exit")) && readFileSync(paths(d.dir).run("pike", last().id, "exit"), "utf8"), "the try to fail");
+
+  // The network is not up yet, say.
+  writeFileSync(join(d.dir, "offline"), "");
+  cutOff();
+  const s = boot();
+  expect(pause(s)).toBe(0);
+  for (const secs of [15, 30, 60]) {
+    await ended();
+    expect(pause(s)).toBe(secs);
+    d.db.run("UPDATE wakes SET due_at = ? WHERE agent = 'pike'", [new Date().toISOString()]);
+    s.tick(); // the next try
+  }
+  expect(d.db.query("SELECT count(*) AS n FROM wakes w JOIN messages m ON m.id = w.source_msg WHERE w.agent = 'quagga' AND m.body LIKE 'pike%crashed%'").get()).toEqual({ n: 1 }); // the lead is told once
+  await ended();
+  s.copy?.terminate();
+  s.db.close();
+
+  // The agent brings the machine down, and is tried again at once. The next supervisor knows nothing of that.
+  rmSync(join(d.dir, "offline"));
+  d.db.run("UPDATE runs SET status = 'ok' WHERE agent = 'pike'");
+  cutOff();
+  for (const secs of [0, 30]) {
+    const s = boot();
+    expect(pause(s)).toBe(secs);
+    s.copy?.terminate();
+    s.db.close();
+    if (!secs) {
+      const { pid } = last();
+      process.kill(-pid!, "SIGKILL");
+      await until(() => { try { process.kill(pid!, 0); return false; } catch { return true; } }, "the try to be gone");
+    }
+  }
+});
+
 test("a run that finishes while no supervisor is alive is picked up by the next one", async () => {
   const d = await fake(`${GATE}\n${ECHO}`);
   const ask = says("zebroid", "@pike do X", d);
