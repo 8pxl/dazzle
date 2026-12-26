@@ -111,6 +111,34 @@ test("a question that may wait is held until the board changes, whoever changes 
   await again.body!.cancel();
 });
 
+test("pages told of the same news share one state, and none is given a state from before a write", async () => {
+  const { d, url, send, state } = await open();
+  const first = await state();
+  const wait = () => fetch(`${url}/api/state?wait&rev=${encodeURIComponent(first.rev)}`);
+  const held = await Promise.all([wait(), wait(), wait()]);
+  says("pike", "news", d); // by another handle, as another process would
+  const told = (await Promise.all(held.map((r) => r.json()))) as any[];
+  expect(told.map((s) => s.threads.at(-1).body)).toEqual(["news", "news", "news"]);
+  expect(new Set(told.map((s) => s.id)).size).toBe(1);
+  expect(told[0].id).toBeGreaterThan(first.id);
+
+  // Writes that leave the revision as it was, by another process and through the page: the next answer has them.
+  const ask = board.post(d.db, { name: "pike", human: false }, { kind: "question", body: "Which one?" }).id;
+  const was = await state();
+  d.db.run("UPDATE agents SET role = 'lead' WHERE name = 'pike'");
+  const now = await state();
+  expect(now.rev).toBe(was.rev);
+  expect(now.agents.find((a: any) => a.name === "pike").kind).toBe("lead");
+  const moved = (await (await send("/api/kind", { id: ask, kind: "update" })).json()) as any;
+  expect(moved.state.inbox.find((m: any) => m.id === ask).update).toBe(true);
+
+  // A read that failed is not kept.
+  d.db.run("ALTER TABLE tags RENAME TO gone");
+  expect((await fetch(`${url}/api/state`)).status).toBe(500);
+  d.db.run("ALTER TABLE gone RENAME TO tags");
+  expect((await state()).threads.at(-1).id).toBe(ask);
+});
+
 test("lists get one line of each message, and the log only when asked, from the entry the page has", async () => {
   const { d, url, state } = await open();
   says("pike", "# A heading\n\nThe rest.", d);
@@ -409,6 +437,47 @@ test("search takes the page's filters and marks the matches", async () => {
   expect(d.db.query("SELECT count(*) AS n FROM wakes WHERE agent = 'human' AND status = 'taken'").get()).toEqual({ n: 0 });
 });
 
+test("once a line that died is back, the page asks again what was stuck, with its key, and a server that is only slow once", async () => {
+  const { url } = await open();
+  const ws = new WebSocket(`${url.replace("http", "ws")}/api/alive`);
+  await new Promise((opened, no) => ((ws.onopen = opened), (ws.onerror = no)));
+  ws.close();
+
+  const source = readFileSync(join(import.meta.dir, "..", "src", "ui.html"), "utf8").match(/^let failed = 0;[\s\S]*?(?=^const VIEWS)/m)![0];
+  const asked: { path: string; body?: string; answer: (r: Response) => void }[] = [];
+  let up = false;
+  /** Answers only when told to. */
+  const line = (path: string, init: RequestInit) =>
+    new Promise<Response>((answer, no) => {
+      asked.push({ path, body: init.body as string, answer });
+      init.signal!.addEventListener("abort", () => no(init.signal!.reason));
+    });
+  /** Opens while the line is up. */
+  class Socket {
+    onopen = () => {};
+    onclose = () => {};
+    constructor() { setTimeout(() => (up ? this.onopen() : this.close())); }
+    close() { setTimeout(() => this.onclose()); }
+  }
+  const page = new Function("fetch", "WebSocket", "location", `let offline = true; ${source}; return { ask, probe }`)(line, Socket, { origin: url }) as { ask: (...of: any[]) => Promise<any>; probe: () => void };
+  const { ask } = page, probe = () => (page.probe(), Bun.sleep(50));
+
+  const post = ask("/api/reply", undefined, { method: "POST", body: "with its key" }), stop = new AbortController();
+  const poll = ask("/api/state", stop).catch((e) => e);
+  await Bun.sleep(5);
+  await probe();
+  expect(asked.length).toBe(2); // the line is still dead: nothing is dropped
+  up = true;
+  await probe();
+  expect(await poll).toBe("stuck"); // the poll asks anew by itself
+  expect(asked.map((q) => [q.path, q.body])).toEqual([["/api/reply", "with its key"], ["/api/state", undefined], ["/api/reply", "with its key"]]);
+  await Bun.sleep(5);
+  await probe();
+  expect(asked.length).toBe(3); // the server answers small questions, so it is slow, and gets its time
+  asked[2]!.answer(Response.json({ id: 1 }));
+  expect((await post).data).toEqual({ id: 1 });
+});
+
 test("another site can't write through the page, and a foreign hostname can't reach it", async () => {
   const { d, url, send } = await open();
   // A plain HTML form on another site can only send these content types, and can't set headers.
@@ -570,4 +639,92 @@ test("an agent's page shows the files in its notes folder, index.md first, and n
   expect((await get())[1].text).toBe("Try caching the roster.\nAnd a second idea.\n");
   // No path comes from the request: an agent that doesn't exist is an error, not a folder.
   for (const bad of ["../pike", "nobody"]) expect((await fetch(`${url}/api/agent/${encodeURIComponent(bad)}`)).status).toBeGreaterThanOrEqual(400);
+});
+
+test("an agent's page is sent only the parts that changed, and holds what a full answer gives", async () => {
+  const { d, url } = await open();
+  const again = serve(d.dir, { port: 0, host: "127.0.0.1" }); // the same board after a restart
+  servers.push(again);
+  const run = (agent: string) => Number(d.db.run("INSERT INTO runs (agent, harness, started_at) VALUES (?, 'command', ?)", [agent, new Date().toISOString()]).lastInsertRowid);
+  const live = run("pike"), log = paths(d.dir).run("pike", live, "jsonl"), note = join(paths(d.dir).notes("pike"), "index.md");
+  run("quagga");
+  for (const file of [log, note]) mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(log, "a line\n");
+
+  // The page's own code, on a line the test can cut, slow down or lead to another server.
+  const PARTS = ["woke", "holds", "persona", "notes", "runs"], pike = "/api/agent/pike", quagga = "/api/agent/quagga";
+  let sent: any;
+  const to = (at: string) => async (path: string) => Response.json((sent = await (await fetch(at + path)).json()));
+  let line: (path: string) => Promise<Response> = to(url);
+  const source = readFileSync(join(import.meta.dir, "..", "src", "ui.html"), "utf8").match(/^const pages = new Map[\s\S]*?^async function fetchPage\([\s\S]*?^}/m)![0];
+  const { pages, fetchPage } = new Function("S", "route", "draw", "ask", `${source}; return { pages, fetchPage }`)({}, () => ({}), () => {}, async (path: string) => { const res = await line(path); return { ok: res.ok, data: await res.json() }; }) as { pages: Map<string, any>; fetchPage: (path: string) => Promise<void> };
+  /** The page now holds what a full answer gives. */
+  const same = async (path: string) => {
+    const { live: { from: _, ...live }, parts: _names, ...page } = pages.get(path).data, { parts: _same, ...full } = (await (await fetch(url + path)).json()) as any;
+    expect(PARTS.filter((k) => !(k in full))).toEqual([]);
+    expect({ ...page, live }).toEqual(full);
+  };
+  /** Asks as the page does, and gives the parts that were sent. */
+  const ask = async (path: string) => {
+    await fetchPage(path);
+    await same(path);
+    return PARTS.filter((k) => k in sent);
+  };
+
+  expect(await ask(pike)).toEqual(PARTS);
+  const task = says("pike", "a task", d).id;
+  const steps: [string[], () => unknown][] = [
+    [[], () => appendFileSync(log, "news\n")],
+    [["persona"], () => writeFileSync(paths(d.dir).persona("pike"), "Builds.")],
+    [["notes"], () => writeFileSync(note, "one")],
+    [["notes"], () => writeFileSync(note, "two")],
+    [["notes"], () => rmSync(note)],
+    [["persona"], () => writeFileSync(paths(d.dir).persona("pike"), "")],
+    [["holds"], () => board.claim(d.db, { name: "pike", human: false }, task)],
+    [["runs"], () => d.db.run("UPDATE runs SET summary = 'half way' WHERE id = ?", [live])],
+    [["woke"], () => d.db.run("INSERT INTO wakes (agent, reason, status, run_id, due_at) VALUES ('pike', 'timer', 'taken', ?, '')", [live])],
+  ];
+  for (const [parts, step] of steps) {
+    step();
+    expect([String(step), await ask(pike)]).toEqual([String(step), parts]);
+  }
+
+  // To another agent and back, with changes to both meanwhile.
+  expect(await ask(quagga)).toEqual(PARTS);
+  writeFileSync(paths(d.dir).persona("quagga"), "Leads.");
+  writeFileSync(note, "three");
+  expect(await ask(pike)).toEqual(["notes"]);
+  expect(await ask(quagga)).toEqual(["persona"]);
+
+  // An answer that arrives after a newer one is dropped.
+  const left = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>();
+  line = async (path) => { const res = await to(url)(path); left.resolve(); await gate.promise; return res; };
+  const late = fetchPage(pike);
+  await left.promise;
+  line = to(url);
+  await ask(quagga);
+  writeFileSync(note, "four");
+  expect(await ask(pike)).toEqual(["notes"]);
+  gate.resolve();
+  await late;
+  await same(pike);
+
+  // After a restart still only what changed is sent; after a lost answer everything.
+  line = to(`http://127.0.0.1:${again.port}`);
+  writeFileSync(note, "five");
+  await fetchPage(pike);
+  expect(PARTS.filter((k) => k in sent)).toEqual(["notes"]);
+  expect(pages.get(pike).data.notes[0].text).toBe("five");
+  line = () => Promise.reject(new Error("lost"));
+  await fetchPage(pike);
+  expect(pages.get(pike).data.lost).toBe(true);
+  line = to(url);
+  expect(await ask(pike)).toEqual(PARTS);
+
+  // A server of an older build knows no parts and sends them all. What the page held before it is then forgotten.
+  line = async () => { const { parts: _, ...all } = (await (await fetch(url + pike)).json()) as any; return Response.json(all); };
+  writeFileSync(note, "six");
+  await ask(pike);
+  line = to(url);
+  expect(await ask(pike)).toEqual(PARTS);
 });

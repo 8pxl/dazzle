@@ -1,6 +1,6 @@
 // The formula (dazzle.toml): parse, validate, normalize. The applied copy lives in the board's meta table.
 import type { Database } from "bun:sqlite";
-import { parseCron } from "./cron";
+import { nextFire } from "./cron";
 import { getMeta } from "./db";
 import { fail } from "./dir";
 
@@ -52,7 +52,7 @@ function conf(t: Record<string, unknown>, where: string): Partial<Conf> {
 function schedule(v: unknown, where: string): string[] {
   const list = v === undefined ? [] : typeof v === "string" ? [v] : v;
   if (!Array.isArray(list) || list.some((s) => typeof s !== "string")) fail(`dazzle.toml: ${where}.schedule must be a list of cron strings`);
-  for (const s of list as string[]) parseCron(s);
+  for (const s of list as string[]) if (!nextFire(s, new Date())) fail(`dazzle.toml: ${where}.schedule: "${s}" never fires, no year has that date`);
   return list as string[];
 }
 

@@ -90,31 +90,58 @@ const alive = (pid: number) => {
 };
 
 /**
+ * The system's own name for the time since the machine last started, or "" if it gives none. Unlike an
+ * uptime it needs no clock, which is often wrong just after a start, and it stays the same after a suspend.
+ */
+const machineStart = (): string => {
+  try {
+    if (process.platform === "darwin") return Bun.spawnSync(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"]).stdout.toString().trim();
+    return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+  } catch {
+    return "";
+  }
+};
+
+/**
  * Is a supervisor running for this dazzle? The lock is an exclusive SQLite transaction it holds
  * for life. This probe only tries to read, which that lock refuses, so a probe can never be the
- * reason a supervisor fails to take the lock.
+ * reason a supervisor fails to take the lock. Its handle is kept, since `serve` asks at every change
+ * and opening one costs ten times what asking does, for as long as the file is the same.
  */
 export function lockHeld(dir: string): boolean {
-  const p = paths(dir).lock;
-  if (!existsSync(p)) return false;
-  const lock = new Database(p, { readonly: true });
+  const p = paths(dir).lock, ino = statSync(p, { throwIfNoEntry: false })?.ino;
+  if (ino === undefined) return false;
+  let probe = probes.get(p);
+  if (probe?.ino !== ino) {
+    probe?.lock.close();
+    probe = { ino, lock: new Database(p, { readonly: true }) };
+    probe.lock.exec("PRAGMA busy_timeout = 0");
+    probes.set(p, probe);
+  }
   try {
-    lock.exec("PRAGMA busy_timeout = 0");
-    lock.query("SELECT count(*) FROM sqlite_master").get();
+    probe.lock.query("SELECT count(*) FROM sqlite_master").get();
     return false;
   } catch {
     return true;
-  } finally {
-    lock.close();
   }
 }
+const probes = new Map<string, { ino: number; lock: Database }>();
 
-export const supervisorPid = (dir: string): number | null => (lockHeld(dir) && existsSync(paths(dir).pid) ? Number(readFileSync(paths(dir).pid, "utf8")) : null);
+/** Unknown while a supervisor starts or stops: it writes the file after taking the lock, and removes it before the lock is free. */
+export function supervisorPid(dir: string): number | null {
+  if (!lockHeld(dir)) return null;
+  try {
+    return Number(readFileSync(paths(dir).pid, "utf8"));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    return null;
+  }
+}
 
 /** Schedule wakes due between two moments. A schedule that fired many times while we were down fires once. */
 export function fireSchedules(db: Database, f: Formula, from: Date, to: Date): void {
   for (const a of db.query("SELECT * FROM agents WHERE status = 'active'").all() as Agent[]) {
-    const due = agentConf(f, a).schedule.some((expr) => nextFire(expr, from) <= to);
+    const due = agentConf(f, a).schedule.some((expr) => (nextFire(expr, from) ?? Infinity) <= to);
     if (due && !db.query("SELECT 1 FROM wakes WHERE agent = ? AND reason = 'schedule' AND status = 'pending'").get(a.name)) enqueue(db, a.name, "schedule");
   }
 }
@@ -133,6 +160,7 @@ export class Supervisor {
   private minute = "";
   private lifts = new Map<number, number>(); // when the usage limit that refuses a run lifts
   private early = new Set<string>(); // agents whose last pause was cut short, to end as a limit lifts
+  private cut = new Set<number>(); // runs the machine went down under, which are not counted as crashes
 
   constructor(private dir: string) {
     this.p = paths(dir);
@@ -162,11 +190,17 @@ export class Supervisor {
       if (lines.get(r.pid!)?.includes(this.p.run(r.agent, r.id, "jsonl"))) this.say(`adopted run ${r.id} (${r.agent}, pid ${r.pid})`);
       else this.db.run("UPDATE runs SET pid = NULL WHERE id = ?", [r.id]);
     }
+    // If the machine has started again since a supervisor last did, that is what ended the runs that are gone.
+    const start = machineStart(), before = getMeta(this.db, "machine_start");
+    if (start && before && start !== before)
+      for (const r of this.db.query("SELECT id, pid FROM runs WHERE status = 'running'").all() as Run[]) if (!r.pid || !alive(r.pid)) this.cut.add(r.id);
+    if (start !== before) setMeta(this.db, "machine_start", start);
   }
 
-  tick(): void {
+  /** With `all` false, only what a write to the board can call for: the runs' own files are not looked at. */
+  tick(all = true): void {
     this.f = appliedFormula(this.db);
-    this.reap();
+    if (all) this.reap();
     const minute = now().slice(0, 16);
     if (minute !== this.minute) {
       this.minute = minute;
@@ -331,8 +365,12 @@ export class Supervisor {
         // A lost session is not counted and needs no pause: the fresh start that follows shows whether the agent works.
         const recent = this.db.query("SELECT * FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 16").all(r.agent) as Run[];
         const streak = recent.findIndex((x) => x.status !== "crashed");
-        const n = this.lostSession(recent[0]!) ? 0 : recent.slice(0, streak < 0 ? undefined : streak).filter((x) => !this.lostSession(x)).length;
-        let pause = n && Math.min(PAUSE_MS * 2 ** (n - 1), LONGEST_PAUSE_MS);
+        const crashes = this.lostSession(recent[0]!) ? [] : recent.slice(0, streak < 0 ? undefined : streak).filter((x) => !this.lostSession(x)), n = crashes.length;
+        // The machine went down under it, which is not the agent's doing: it is not counted either. Unless it is the
+        // second crash in a row, as an agent may be what brings the machine down.
+        if (n > 1 || code !== null) this.cut.delete(r.id);
+        const counted = crashes.filter((x) => !this.cut.has(x.id)).length;
+        let pause = counted && Math.min(PAUSE_MS * 2 ** (counted - 1), LONGEST_PAUSE_MS);
         // Refused by a usage limit, the agent tries again the moment it lifts. Until then it tries at the slowest
         // pace: not faster, as each refused try leaves its prompt in the session, but not never, as a limit can be
         // lifted early. No pause is cut short twice in a row, so a limit that always says "soon" can't make a loop.
@@ -434,8 +472,15 @@ export class Supervisor {
    * next run is woken for it as if it had never been pushed.
    */
   private push(): void {
+    const runs = this.db
+      .query(
+        `SELECT * FROM runs r WHERE status = 'running' AND slept_at IS NULL
+         AND EXISTS (SELECT 1 FROM wakes w WHERE w.agent = r.agent AND w.status = 'pending' AND w.run_id IS NULL) ORDER BY id`,
+      )
+      .all() as Run[];
+    if (!runs.length) return;
     const t = team(this.db);
-    for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running' AND slept_at IS NULL ORDER BY id").all() as Run[]) {
+    for (const r of runs) {
       const input = this.p.run(r.agent, r.id, "stdin"), adapter = ADAPTERS[r.harness];
       if (!adapter?.push || !existsSync(input)) continue;
       for (const m of pushable(this.db, r.agent, r.id, t.human, t.lead)) {
@@ -501,7 +546,8 @@ export async function up(dir: string): Promise<void> {
     // A short wait rides out another process probing the lock at this instant.
     lock.exec("PRAGMA busy_timeout = 1000; BEGIN EXCLUSIVE");
   } catch {
-    fail(`a supervisor is already running for this dazzle${existsSync(p.pid) ? ` (pid ${readFileSync(p.pid, "utf8")})` : ""}`);
+    const pid = supervisorPid(dir);
+    fail(`a supervisor is already running for this dazzle${pid ? ` (pid ${pid})` : ""}`);
   }
   let stop = false;
   for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => {
@@ -512,12 +558,17 @@ export async function up(dir: string): Promise<void> {
   const s = new Supervisor(dir);
   s.boot();
   s.say(`supervisor up (pid ${process.pid})`);
+  // A busy team writes many times a second. That can wake an agent or reach a run, but a run's end is a nudge,
+  // and its output can wait: the runs are looked at after a nudge, and once in TICK_MS.
+  let nudged: number | undefined, next = 0;
   while (!stop) {
     let rest = TICK_MS;
     try {
-      const from = now();
-      s.tick();
-      rest = s.rest(from);
+      const from = now(), ended = statSync(p.nudge, { throwIfNoEntry: false })?.mtimeMs;
+      const all = ended !== nudged || performance.now() >= next;
+      s.tick(all);
+      if (all) (nudged = ended), (next = performance.now() + TICK_MS);
+      rest = Math.min(s.rest(from), next - performance.now());
     } catch (e) {
       s.say(`tick failed: ${(e as Error).message}`);
     }

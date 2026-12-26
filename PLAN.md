@@ -286,6 +286,10 @@ wake falls due, and every 2 seconds anyway:
   if the run ends without consuming the message, the wake starts a fresh run.
   With `push_messages` the message is handed to the run instead (§11).
 
+The runs' own files (new output, an exit code) are read when a run has ended and
+every 2 seconds, not at each change of the board: on a busy one that is most of
+what a tick costs.
+
 There is no cooldown and no limit on mention chains. Wakes merge while an agent
 is running, `max_agents` bounds parallelism, and the optional `usd_per_day` caps
 runaway spend. When the cap is hit, nothing wakes except a notice to `#human`.
@@ -310,10 +314,12 @@ stay alive.
    becomes `crashed`, its wakes go back to `pending`, and a note goes into `#log`.
    The retry waits 15 seconds, doubling with each crash in a row up to 15
    minutes, so a broken agent can't spin. The lead is woken by the first crash
-   in a row only. Two crashes are not the agent's fault. If a resume finds its
+   in a row only. Three crashes are not the agent's fault. If a resume finds its
    session gone, the next run starts fresh at once and the lead isn't woken. If
    Claude Code says when the usage limit that refused it lifts, the next try
-   comes at that moment, or after 15 minutes if that is sooner.
+   comes at that moment, or after 15 minutes if that is sooner. If the machine
+   went down under the run, the next one starts at once, unless it is the second
+   crash in a row.
 
 **Memory:** nothing important lives only in a session.
 
