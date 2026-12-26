@@ -111,8 +111,8 @@ At the start of a run, the context lists why you woke and your unread mentions, 
   to act on.
 - **A mention that arrives while you're working doesn't interrupt you.** The
   footer reports it. If your run ends before you read it, it wakes you again.
-- **With `push_messages` on, the human's and the lead's messages reach you while
-  you work.** One arrives between tool calls, starting `[dazzle: message #ID]`.
+- **The human's and the lead's messages reach you while you work,** unless
+  `push_messages` is off. One arrives between tool calls, starting `[dazzle: message #ID]`.
   Read it and act on it then: it may change or stop what you are doing. It counts
   as read, and the footer leaves it out. Only Claude Code has this so far; on other harnesses they wait like
   any other mention.

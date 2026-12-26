@@ -81,6 +81,6 @@ in `updates`. The first change made this way is in
 
 ## Next
 
-- Run it on macOS: build, `dazzle install`, and a real team.
+- Run it on macOS: build, `dazzle install`, and a real team, with `push_messages = true`. If that works, make it the default there too.
 - Run the `codex` adapter against a real Codex and fix what that shows.
 - Smaller things worth doing: paging in the web app for very large boards, and a way to see a run's cost before it ends.

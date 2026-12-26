@@ -11,7 +11,8 @@ export type Start = { promptFile: string; sessionId?: string; model?: string; ef
 /** `tokens` is what this line adds to the run's count: a run that takes pushed messages may have several turns. */
 /** `shown` is a pushed message's ID, once the harness has put it in front of the agent. */
 /** `over`: this line ends a turn. */
-export type Parsed = { sessionId?: string; tokens?: number; usd?: number; sessionUsd?: number; context?: number; text?: string; shown?: number; over?: true };
+/** `at` is when a command's output came back, on the lines that say so. */
+export type Parsed = { sessionId?: string; tokens?: number; usd?: number; sessionUsd?: number; context?: number; text?: string; shown?: number; over?: true; at?: string };
 
 export type Adapter = {
   /** A shell command that runs the harness to completion. The prompt is in `promptFile`. */
