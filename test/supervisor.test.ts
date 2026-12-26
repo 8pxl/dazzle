@@ -396,6 +396,12 @@ test("schedules: a schedule that came due many times during downtime fires once"
   expect(pending()).toEqual([{ agent: "grevy" }]);
   fireSchedules(d.db, f, at("2026-12-21T08:05:00"), at("2026-12-24T08:06:00")); // three days down
   expect(pending()).toEqual([{ agent: "grevy" }, { agent: "quagga" }]);
+
+  // One that never comes, applied before `apply` refused it, holds up nobody else's.
+  d.db.run("DELETE FROM wakes");
+  f.lead.schedule = ["0 0 31 2 *"];
+  fireSchedules(d.db, f, at("2026-12-24T08:04:00"), at("2026-12-24T08:05:00"));
+  expect(pending()).toEqual([{ agent: "grevy" }]);
 });
 
 test("wait blocks until something arrives, and never returns the same thing twice", async () => {
