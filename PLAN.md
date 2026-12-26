@@ -286,6 +286,10 @@ wake falls due, and every 2 seconds anyway:
   if the run ends without consuming the message, the wake starts a fresh run.
   With `push_messages` the message is handed to the run instead (§11).
 
+The runs' own files (new output, an exit code) are read when a run has ended and
+every 2 seconds, not at each change of the board: on a busy one that is most of
+what a tick costs.
+
 There is no cooldown and no limit on mention chains. Wakes merge while an agent
 is running, `max_agents` bounds parallelism, and the optional `usd_per_day` caps
 runaway spend. When the cap is hit, nothing wakes except a notice to `#human`.
