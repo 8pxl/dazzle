@@ -4,7 +4,7 @@ import { afterAll, expect, setDefaultTimeout, test as serial } from "bun:test";
 import { Database } from "bun:sqlite";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { roster } from "../src/agents";
 import { log, post } from "../src/board";
 import { paths, shq } from "../src/dir";
@@ -130,6 +130,60 @@ test("a restart adopts exactly the runs whose recorded pid is still theirs", asy
     expect(runs(d, "pike").filter((r) => r.pid).map((r) => r.id)).toEqual([1, 2, 4]); // 4 is dead, which the next tick finds out
   } finally {
     for (const p of [other, long, many]) p.kill("SIGKILL");
+  }
+});
+
+test("after the machine went down, the runs it cut off go on at once, but only the first time in a row", async () => {
+  const names = ["cut", "reused", "nopid", "exited", "twice", "working"];
+  const d = await fake("true", { agents: names, extra: "max_agents = 9" });
+  const start = (script: string) => Bun.spawn(["/bin/sh", "-c", script], { stdin: "pipe", stdout: "ignore", stderr: "ignore" });
+  const other = start("read x; true"), gone = start("true"), working = start(`: ${paths(d.dir).run("working", 105, "jsonl")}; read x; true`);
+  await gone.exited;
+  // The runs as the last supervisor left them. The clock may be wrong until the network sets it, so their times say nothing.
+  const reset = () => {
+    d.db.run("DELETE FROM runs WHERE agent != 'quagga'");
+    d.db.run("DELETE FROM wakes");
+    const add = (id: number, agent: string, status: string, pid: number | null) => d.db.run("INSERT INTO runs (id, agent, harness, started_at, session_id, status, pid) VALUES (?, ?, 'command', '2099-01-01T00:00:00.000Z', 's1', ?, ?)", [id, agent, status, pid]);
+    add(99, "twice", "crashed", null);
+    names.forEach((name, i) => {
+      add(100 + i, name, "running", name === "nopid" ? null : name === "reused" ? other.pid : name === "working" ? working.pid : gone.pid);
+      d.db.run("INSERT INTO wakes (agent, reason, status, run_id, due_at) VALUES (?, 'schedule', 'taken', ?, ?)", [name, 100 + i, new Date().toISOString()]);
+    });
+    mkdirSync(dirname(paths(d.dir).run("exited", 103, "exit")), { recursive: true });
+    writeFileSync(paths(d.dir).run("exited", 103, "exit"), "3\n");
+  };
+  // Start a supervisor and tick once. For each agent, every wake it has: how long it waits, or which run took it.
+  const said: string[] = [];
+  const tick = () => {
+    const s = new Supervisor(d.dir), at = Date.now();
+    s.say = (line) => void said.push(line);
+    s.boot();
+    s.tick();
+    s.copy?.terminate();
+    s.db.close();
+    const wakes = d.db.query("SELECT agent, status, run_id, due_at FROM wakes WHERE reason = 'schedule' ORDER BY agent").all() as { agent: string; status: string; run_id: number; due_at: string }[];
+    return wakes.map((w) => `${w.agent} ${w.status === "taken" ? (w.run_id === 105 ? "goes on" : w.run_id > 105 ? "again" : "lost") : `${Math.floor((Date.parse(w.due_at) - at) / 15_000) * 15} s`}`);
+  };
+  const lastStart = (value: string) => d.db.run("UPDATE meta SET value = ? WHERE key = 'machine_start'", [value]);
+  const crashes = ["cut 15 s", "exited 15 s", "nopid 15 s", "reused 15 s", "twice 30 s", "working goes on"];
+  try {
+    reset();
+    expect(tick()).toEqual(crashes); // a board no supervisor has noted a start on
+    const { value } = d.db.query("SELECT value FROM meta WHERE key = 'machine_start'").get() as { value: string };
+    expect(value).toMatch(/^[0-9a-f-]{36}$/i);
+    reset();
+    expect(tick()).toEqual(crashes); // the machine stayed up
+    reset();
+    lastStart(""); // a system that didn't say
+    expect(tick()).toEqual(crashes);
+    reset();
+    lastStart("an earlier start");
+    said.length = 0;
+    expect(tick()).toEqual(["cut again", "exited 15 s", "nopid again", "reused again", "twice 30 s", "working goes on"]);
+    expect(said.filter((line) => line.includes("(cut)"))).toEqual(["run 100 (cut) crashed", expect.stringMatching(/^run \d+ \(cut\) started, resuming its session: schedule$/)]);
+    expect(other.exitCode).toBe(null); // the program that now has a run's pid is left alone
+  } finally {
+    for (const p of [other, working]) p.kill("SIGKILL");
   }
 });
 
