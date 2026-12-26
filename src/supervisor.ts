@@ -109,7 +109,16 @@ export function lockHeld(dir: string): boolean {
   }
 }
 
-export const supervisorPid = (dir: string): number | null => (lockHeld(dir) && existsSync(paths(dir).pid) ? Number(readFileSync(paths(dir).pid, "utf8")) : null);
+/** Unknown while a supervisor starts or stops: it writes the file after taking the lock, and removes it before the lock is free. */
+export function supervisorPid(dir: string): number | null {
+  if (!lockHeld(dir)) return null;
+  try {
+    return Number(readFileSync(paths(dir).pid, "utf8"));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    return null;
+  }
+}
 
 /** Schedule wakes due between two moments. A schedule that fired many times while we were down fires once. */
 export function fireSchedules(db: Database, f: Formula, from: Date, to: Date): void {
@@ -501,7 +510,8 @@ export async function up(dir: string): Promise<void> {
     // A short wait rides out another process probing the lock at this instant.
     lock.exec("PRAGMA busy_timeout = 1000; BEGIN EXCLUSIVE");
   } catch {
-    fail(`a supervisor is already running for this dazzle${existsSync(p.pid) ? ` (pid ${readFileSync(p.pid, "utf8")})` : ""}`);
+    const pid = supervisorPid(dir);
+    fail(`a supervisor is already running for this dazzle${pid ? ` (pid ${pid})` : ""}`);
   }
   let stop = false;
   for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => {
