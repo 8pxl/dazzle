@@ -599,7 +599,7 @@ const COMMANDS: Record<string, Cmd> = {
       const c = writable(ctx());
       if (!c.who.human && c.agent?.role !== "lead") fail("only the lead can retire an agent. Ask with @lead.");
       const name = (a._[0] ?? fail("missing the agent's name")).replace(/^@/, "");
-      retire(c.db, c.who.name, name, await textArg(a, 1, "the reason: dazzle retire NAME 'why'"));
+      retire(c.db, c.dir, c.who.name, name, await textArg(a, 1, "the reason: dazzle retire NAME 'why'"));
       emit({ retired: name }, `Retired ${name}.`);
     },
   },

@@ -409,20 +409,26 @@ echo $? > runs/<id>.exit'`, detached, in its own process group. Because the
 output and the exit code land in files, any later supervisor can tell how a run
 ended.
 
-**Messages pushed into a running agent (`push_messages`, Claude Code only, off by
-default).** An adapter with `push` can take input while it works. The run reads
-its stdin from a FIFO, `runs/<id>.fifo`, which a small loop in the run's own
-shell fills from `runs/<id>.stdin`: the prompt as the first line, then whatever
-the supervisor appends. The loop ends when the output shows the turn's result,
+**Messages pushed into a running agent (`push_messages`, Claude Code only; unset, it
+is on for Linux and off elsewhere, where nobody has tried it).** An adapter with
+`push` can take input while it works. The run reads its stdin from a FIFO,
+`runs/<id>.fifo`, which the run's own shell fills from `runs/<id>.stdin` with
+`tail -f`: the prompt as the first line, then whatever the supervisor appends. A second `tail -f` watches the output for the turn's result,
 which closes the harness's input so it exits; it needs no supervisor to finish.
+If a part of that shell fails, the supervisor steps in: it closes the input of a
+run still open 30 seconds after its turn ended, or whose output stopped in the
+middle of a line that long ago (a full disk), stops one that has not had its
+prompt after five minutes, and counts a run that ended without one as a crash.
 Each tick the supervisor pushes the pending wakes of a running, not yet slept
 agent whose message is from the human or the lead (teammates' mentions wait as
 before). It sets the wake's `run_id` before writing the line, so nothing is
 pushed twice, and leaves it `pending`. Claude Code (`--input-format stream-json
 --replay-user-messages`) hands a message to the agent between tool calls and
 echoes it then; that echo, tagged `[dazzle: message #ID]`, consumes the wake as
-read by the run. A message pushed but never shown is still pending when the run
-ends, so the next run is woken for it. A crash requeues wakes as for any run.
+read by the run. Shown only after `dazzle sleep`, it counts as read if the agent
+runs another command after it, and otherwise wakes the next run. A message pushed
+but never shown is still pending when the run ends, so the next run is woken for
+it. A crash requeues wakes as for any run.
 
 | Adapter | Status | Invocation |
 |---|---|---|

@@ -2,13 +2,14 @@
 // `command` harness. No network and no LLM.
 import { afterAll, expect, setDefaultTimeout, test as serial } from "bun:test";
 import { Database } from "bun:sqlite";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { roster } from "../src/agents";
 import { post } from "../src/board";
-import { paths } from "../src/dir";
+import { paths, shq } from "../src/dir";
 import { appliedFormula } from "../src/formula";
-import { down, fireSchedules, lockHeld } from "../src/supervisor";
+import { down, fireSchedules, liveShell, lockHeld } from "../src/supervisor";
 import { spentToday } from "../src/wakes";
 import { cleanup, type Dazzle, done, dz, ECHO, fake, GATE, mk, open, promptOf as prompt, runs, says, sleep, stopSupervisors, until, up } from "./helpers";
 
@@ -331,6 +332,73 @@ test("wait blocks until something arrives, and never returns the same thing twic
   expect((await dz(d, ["wait", "--timeout", "0.3s", "--json"], { as: "zebroid" })).json()).toEqual([]);
 });
 
+test("push_messages: true and false decide for everyone, the lead or one agent; unset is on for Linux only", async () => {
+  const args = async (conf: (extra: string) => string) => {
+    const root = (await mk()).root, bin = join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "claude"), `#!/bin/sh
+echo "$DAZZLE_AGENT $*" >> "${root}/args"
+echo '{"type":"system","subtype":"init","session_id":"s1"}'
+echo '{"type":"result","subtype":"success","total_cost_usd":0.01,"session_id":"s1","usage":{}}'
+cat >/dev/null`, { mode: 0o755 });
+    const d = await mk({ toml: `[dazzle]\nname = "t"\nhuman = "kei"\n${conf('workspace = "shared"\n')}`, agents: ["pike"] });
+    post(d.db, { name: "kei", human: true }, { body: "@grevy @pike start" }); // it wakes the lead too
+    up(d, { PATH: `${bin}:${process.env.PATH}` });
+    for (const a of ["quagga", "grevy", "pike"]) expect(await done(d, a)).toMatchObject([{ status: "ok" }]);
+    return Object.fromEntries(readFileSync(join(root, "args"), "utf8").trim().split("\n").map((l) => [l.split(" ")[0], l.includes("--input-format stream-json")]));
+  };
+  const agent = `[[agent]]\npersona = "GOAL.md"\n`, off = "push_messages = false\n", on = "push_messages = true\n", unset = process.platform === "linux";
+  const got = await Promise.all([
+    args((ws) => `[defaults]\n${ws}[lead]\n${off}${agent}`),
+    args((ws) => `[defaults]\n${ws}${agent}${off}`),
+    args((ws) => `[defaults]\n${ws}${off}[lead]\n${on}${agent}`),
+  ]);
+  expect(got).toEqual([
+    { quagga: false, grevy: unset, pike: unset },
+    { quagga: unset, grevy: false, pike: unset },
+    { quagga: true, grevy: false, pike: false },
+  ]);
+});
+
+test("a shown message is read if the agent did something after it, even if the supervisor sees all of it only later", async () => {
+  const d = await mk({ toml: `[dazzle]\nname = "t"\nhuman = "kei"\n[defaults]\nworkspace = "shared"\npush_messages = true\n[lead]\nharness = "command"\ncommand = "true"\n`, agents: ["pike", "zebroid"] });
+  const bin = join(d.root, "bin");
+  mkdirSync(bin);
+  // Run 1 is shown a message before it runs `dazzle sleep`, one after it, which it still acts on, and one as it ends.
+  writeFileSync(join(bin, "claude"), `#!/bin/sh
+back() { echo "{\\"type\\":\\"user\\",\\"timestamp\\":\\"$(date -u +%Y-%m-%dT%H:%M:%S.000Z)\\",\\"message\\":{\\"content\\":[{\\"type\\":\\"tool_result\\",\\"content\\":\\"$1\\"}]}}"; }
+IFS= read -r prompt
+echo '{"type":"system","subtype":"init","session_id":"s1"}'
+if [ "$DAZZLE_RUN" = 1 ]; then
+IFS= read -r before; IFS= read -r after; IFS= read -r last
+${GATE}
+back "a step"
+printf '%s\\n' "$before"
+dazzle sleep "Did what the message said." >/dev/null
+sleep 1
+back "Run 1 is ended."
+printf '%s\\n' "$after"
+back "one more step"
+printf '%s\\n' "$last"
+fi
+echo '{"type":"result","subtype":"success","total_cost_usd":0.01,"session_id":"s1","usage":{}}'
+cat >/dev/null`, { mode: 0o755 });
+  const PATH = `${bin}:${process.env.PATH}`, input = () => readFileSync(paths(d.dir).run("pike", 1, "stdin"), "utf8");
+  says("zebroid", "@pike start", d);
+  const first = up(d, { PATH });
+  await until(() => runs(d, "pike")[0]?.session_id, "pike's run to start");
+  const ids = ["BEFORE", "AFTER", "LAST"].map((x) => post(d.db, { name: "kei", human: true }, { body: `@pike ${x}` }).id);
+  await until(() => input().includes("LAST"), "the messages to be pushed");
+  first.kill("SIGKILL");
+  await first.exited;
+  open(d);
+  await until(() => existsSync(paths(d.dir).run("pike", 1, "exit")), "the run to end without a supervisor");
+  up(d, { PATH });
+  const [, next] = await done(d, "pike", 2);
+  const readBy = (id: number) => (d.db.query("SELECT run_id FROM wakes WHERE agent = 'pike' AND source_msg = ?").get(id) as { run_id: number }).run_id;
+  expect(ids.map(readBy)).toEqual([1, 1, next!.id]);
+});
+
 test("push_messages: the human's and the lead's messages reach a running Claude Code agent once; teammates' wait", async () => {
   // A fake `claude` that, like the real one with --replay-user-messages, echoes each input line when
   // it shows it to the agent (held back while `hold` exists), and ends its turn when `finish` exists.
@@ -402,4 +470,64 @@ wait`,
   expect(d.db.query("SELECT body FROM messages WHERE body LIKE ?").get(`pike's run ${r3.id} crashed (its process was killed)%`)).toBeTruthy();
   expect(Bun.spawnSync(["pgrep", "-f", paths(d.dir).run("pike", r3.id, "fifo")]).stdout.toString()).toBe("");
   expect(existsSync(paths(d.dir).run("pike", r3.id, "fifo"))).toBe(false);
+});
+
+test("a live run ends, and loses nothing, when a part of its shell is broken", async () => {
+  const d = await mk({
+    toml: `[dazzle]\nname = "t"\nhuman = "kei"\n[defaults]\nharness = "claude-code"\nworkspace = "shared"\npush_messages = true\n[lead]\nharness = "command"\ncommand = "true"\n`,
+    agents: ["pike", "zebroid", "saola"],
+  });
+  const bin = join(d.root, "bin");
+  mkdirSync(bin);
+  const tool = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  // Like the real one, this `claude` ends well and silently if it is given no prompt.
+  tool("claude", `IFS= read -r line || exit 0
+echo '{"type":"system","subtype":"init","session_id":"s1"}'
+if [ "$DAZZLE_AGENT" = saola ]; then printf '{"type":"res'; cat >/dev/null; exit 1; fi
+echo '{"type":"result","subtype":"success","total_cost_usd":0.01,"usage":{}}'
+cat >/dev/null`);
+  // pike's shell can't see that the turn is over; zebroid's can't read the prompt; saola's disk is full as its turn ends.
+  tool("grep", `exit 127`);
+  tool("tail", `case "$DAZZLE_AGENT $*" in zebroid*stdin) exit 127;; esac\nexec ${Bun.which("tail")} "$@"`);
+  says("pike", "@zebroid look at the importer", d);
+  says("zebroid", "@pike look at the parser", d);
+  says("zebroid", "@saola look at the docs", d);
+  // A run gets ten times this to read its prompt: time enough for a busy machine to start `claude`.
+  up(d, { PATH: `${bin}:${process.env.PATH}`, DAZZLE_GRACE_MS: "600" });
+  expect((await done(d, "pike"))[0]).toMatchObject({ status: "ok", exit_code: 0 });
+  expect(readFileSync(paths(d.dir).log, "utf8")).toContain("(pike) was over but still open; closed its input");
+  expect((await done(d, "saola"))[0]).toMatchObject({ status: "crashed", exit_code: 1 });
+  expect((await done(d, "zebroid"))[0]).toMatchObject({ status: "crashed" });
+  expect(d.db.query("SELECT status, run_id FROM wakes WHERE agent = 'zebroid'").all()).toEqual([{ status: "pending", run_id: null }]);
+});
+
+test("a run whose exit code could not be written is tried again", async () => {
+  const d = await fake(ECHO);
+  says("zebroid", "@pike do X", d);
+  const id = Number(d.db.run("INSERT INTO runs (agent, harness, started_at) VALUES ('pike', 'command', ?)", [new Date().toISOString()]).lastInsertRowid);
+  d.db.run("UPDATE wakes SET status = 'taken', run_id = ? WHERE agent = 'pike'", [id]);
+  mkdirSync(join(paths(d.dir).run("pike", id, "exit"), ".."), { recursive: true });
+  writeFileSync(paths(d.dir).run("pike", id, "exit"), "");
+  up(d);
+  expect(await done(d, "pike")).toMatchObject([{ status: "crashed", exit_code: null }]);
+  expect(d.db.query("SELECT status FROM wakes WHERE agent = 'pike'").all()).toEqual([{ status: "pending" }]);
+});
+
+test("a live run's shell never cuts a message short, and leaves nothing behind however its harness ends", async () => {
+  const d = await mk();
+  const live = async (name: string, cmd: string, input: string) => {
+    const f = (ext: string) => join(d.root, `${name}'s run.${ext}`);
+    writeFileSync(f("stdin"), input);
+    const child = spawn("/bin/sh", ["-c", liveShell(`${cmd} < ${shq(f("fifo"))}`, shq(f("stdin")), shq(f("fifo")), shq(f("jsonl")), shq(f("exit")), "^done")], { detached: true, stdio: "ignore" });
+    const code = await until(() => existsSync(f("exit")) && readFileSync(f("exit"), "utf8").trim(), `${name}'s exit code`);
+    await until(() => !Bun.spawnSync(["pgrep", "-g", String(child.pid)]).stdout.length, `${name}'s processes to end`);
+    expect(readdirSync(d.root).filter((x) => x.includes(".fifo"))).toEqual([]);
+    return { code, out: readFileSync(f("jsonl"), "utf8") };
+  };
+  // The turn ends while a message bigger than a pipe holds is half delivered, and the harness reads on only later.
+  const long = await live("slow", `sh -c 'read -r l; echo done; sleep 1; wc -lc; exit 3'`, `prompt\n${"x".repeat(200_000)}\n`);
+  expect(long.code).toBe("3");
+  expect(["0 0", "1 200001"]).toContain(long.out.replace("done", "").trim().replace(/\s+/g, " "));
+  // A harness that is missing, or gone before it read its prompt, is a race with everything that feeds it.
+  for (let i = 0; i < 6; i++) expect((await live(`gone${i}`, i % 2 ? "no-such-harness" : "false", "prompt\n")).code).toBe(i % 2 ? "127" : "1");
 });
