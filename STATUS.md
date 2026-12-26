@@ -14,7 +14,7 @@ silent, and what is untested. `PLAN.md` says what dazzle is.
 | `serve` web app, registry and `dazzle ls`, full-text search, tags, `push_messages`, `cleanup` | Done |
 | `codex` adapter | Written, never run against a real Codex |
 
-`bun run test` runs with no network and no LLM, and `bunx tsc --noEmit` is clean.
+`bun run test` runs with no network and no LLM, and `bun check` is clean.
 `bun run build` produces `dist/dazzle`.
 
 ## Decisions

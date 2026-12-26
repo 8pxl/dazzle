@@ -6,7 +6,7 @@
   "bin": { "dazzle": "src/cli.ts" },
   "scripts": {
     "test": "bun test --parallel=2",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun check",
     "build": "bun build --compile --minify --bytecode src/cli.ts --outfile dist/dazzle"
   },
   "devDependencies": {
