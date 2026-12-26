@@ -1,7 +1,7 @@
 // Setup and upkeep: templates, shared formulas, the registry, service files, doctor, export, skills, backups.
 import { Database } from "bun:sqlite";
 import { afterAll, expect, setDefaultTimeout, test as serial } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as board from "../src/board";
@@ -246,4 +246,18 @@ test("transcript --tail shows only the end of a run's output and says what it le
     expect(r.code).toBe(1);
     expect(r.err).toContain("--tail needs a positive whole number");
   }
+});
+
+test("a command leaves the WAL to SQLite however it ends, instead of flushing it to disk on the way out", async () => {
+  const d = await mk({ agents: ["pike"] }); // d.db stays open, as a supervisor's would
+  const wal = () => statSync(`${paths(d.dir).db}-wal`).size;
+  await dz(d, ["post", "one"]);
+  const size = wal();
+  expect(size).toBeGreaterThan(0); // Bun empties the WAL of a board still open at exit
+  for (const args of [["read"], ["sql", "SELECT nope"], ["reply", "999", "no such message"]]) {
+    const r = await dz(d, args);
+    expect(r.code).toBe(args[0] === "read" ? 0 : 1);
+    expect(wal()).toBeGreaterThanOrEqual(size);
+  }
+  expect(d.db.query("SELECT count(*) AS n FROM messages WHERE body = 'one'").get()).toEqual({ n: 1 });
 });

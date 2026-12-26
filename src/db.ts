@@ -85,15 +85,31 @@ export const SCHEMA_VERSION = MIGRATIONS.length;
 // Waiting is always better than losing a post, so the wait is long.
 const BUSY_MS = 30_000;
 
+// Every board this process has opened is closed as it exits, however it ends. Bun (since 1.4.0) flushes
+// a database still open at exit to disk and empties its WAL, holding the write lock meanwhile, even
+// when all this process did was read (oven-sh/bun#49734). Closed first, it leaves that to SQLite, which
+// moves the WAL into the board every 1000 pages and when the last process closes it. Each write is
+// synced once instead, as it is made (synchronous = FULL), so a post is on disk before anyone is told so.
+const opened = new Set<Database>();
+process.on("exit", () => {
+  for (const db of opened) {
+    try {
+      db.close(); // closing twice is harmless
+    } catch {} // what was written is already safe, and the command's own error matters more
+  }
+});
+
 export function openDb(path: string, opts: { readonly?: boolean } = {}): Database {
   if (opts.readonly) {
     const db = new Database(path, { readonly: true });
+    opened.add(db);
     db.exec(`PRAGMA busy_timeout = ${BUSY_MS}; PRAGMA query_only = 1`);
     return db;
   }
   mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path, { create: true });
-  db.exec(`PRAGMA busy_timeout = ${BUSY_MS}; PRAGMA synchronous = NORMAL`);
+  opened.add(db);
+  db.exec(`PRAGMA busy_timeout = ${BUSY_MS}; PRAGMA synchronous = FULL`);
   const version = () => (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
   for (let i = version(); i < MIGRATIONS.length; i = version()) {
     // The first migration sets WAL, which can't be done inside a transaction. Later ones run under the
