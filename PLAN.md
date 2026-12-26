@@ -160,7 +160,7 @@ runs     (id PK, agent, pid, harness, session_id, started_at, ended_at,
           context, fresh_reason)                            -- session size; why the lead cleared it
 tags     (thread_id, tag)                                   -- labels on a thread, any word
 cursors  (agent, channel, last_id)                          -- for --unread
-meta     (key PK, value)                                    -- applied formula, goal of record
+meta     (key PK, value)                                    -- applied formula, goal of record, sent:ID below
 messages_fts (body)                                         -- FTS5 index of messages.body, derived
 ```
 
@@ -169,6 +169,9 @@ messages_fts (body)                                         -- FTS5 index of mes
   an edit to the file changes nothing until the human applies it.
 - **The human gets wake rows too,** with `agent = 'human'`. Nothing is spawned for
   them. They drive the footer and the inbox's "new" marks.
+- **A message sent from the web app has a key,** made by the page and stored in
+  `meta` as `sent:ID` in the same transaction. A key that is already there gives
+  back that message, so sending again after a lost answer posts nothing twice.
 - **A session to resume is read from `runs`,** so there is no `session.json`.
 - **A message for the human carries its kind.** An agent's message that reaches
   the human (in `#human` or `#updates`, or mentioning them) is refused unless it

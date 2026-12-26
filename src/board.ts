@@ -1,6 +1,6 @@
 // The board: messages, threads and their state, mentions, read cursors and search.
 import type { Database } from "bun:sqlite";
-import { getMeta, hasFts5 } from "./db";
+import { getMeta, hasFts5, setMeta } from "./db";
 import { fail } from "./dir";
 import brief from "./guide/cleanup.md" with { type: "text" };
 import { fmtTime, now } from "./time";
@@ -112,12 +112,16 @@ export const log = (db: Database, body: string, wake: string[] = []) => notice(d
  * that reaches the human (in `human` or `updates`, or mentioning them) must say which kind it is; a
  * kind with no channel picks one: `human` for a question, `updates` for an update. A `note`, the
  * closing note of a resolve or the reason for a reopen, is an update where it reaches the human.
+ * A `key` names one message its sender may send more than once, not knowing whether it arrived: it is
+ * stored with the message, and a key that is already there gives back that message and does nothing else.
  */
-export function post(db: Database, who: Who, o: { channel?: string; body: string; replyTo?: number; tags?: string[]; kind?: Kind; note?: boolean }): Msg & { unknown: string[] } {
+export function post(db: Database, who: Who, o: { channel?: string; body: string; replyTo?: number; tags?: string[]; kind?: Kind; note?: boolean; key?: string }): Msg & { unknown: string[] } {
   const body = o.body.trim();
   if (!body) fail("the message is empty");
   return db
     .transaction(() => {
+      const had = o.key && (db.query("SELECT CAST(substr(key, 6) AS INTEGER) AS id FROM meta WHERE key GLOB 'sent:*' AND value = ?").get(o.key) as { id: number } | null);
+      if (had) return { ...getMsg(db, had.id), unknown: [] };
       const parent = o.replyTo === undefined ? null : getMsg(db, o.replyTo);
       const channel = parent ? parent.channel : cleanChannel(o.channel ?? (o.kind === "question" ? "human" : o.kind === "update" ? "updates" : "general"));
       const t = team(db);
@@ -130,6 +134,7 @@ export function post(db: Database, who: Who, o: { channel?: string; body: string
         [parent?.thread_id ?? 0, channel, who.name, body, parent?.id ?? null, JSON.stringify(names), who.run ?? null, now(), parent ? null : "open", kind],
       );
       const id = Number(lastInsertRowid);
+      if (o.key) setMeta(db, `sent:${id}`, o.key);
       if (!parent) db.run("UPDATE messages SET thread_id = id WHERE id = ?", [id]);
       if (!parent) for (const tag of o.tags ?? []) db.run("INSERT OR IGNORE INTO tags (thread_id, tag) VALUES (?, ?)", [id, cleanTag(tag)]);
 
@@ -144,6 +149,13 @@ export function post(db: Database, who: Who, o: { channel?: string; body: string
       return { ...getMsg(db, id), unknown };
     })
     .immediate();
+}
+
+/** The same messages, those sent with a key with that key. */
+export function keyed<T extends { id: number }>(db: Database, msgs: T[]): (T & { key?: string })[] {
+  const rows = db.query("SELECT m.value AS id, k.value AS key FROM json_each(?) m CROSS JOIN meta k ON k.key = 'sent:' || m.value").all(JSON.stringify(msgs.map((m) => m.id))) as { id: number; key: string }[];
+  const keys = new Map(rows.map((r) => [r.id, r.key]));
+  return msgs.map((m) => (keys.has(m.id) ? { ...m, key: keys.get(m.id) } : m));
 }
 
 /** Start a health clean-up: hand the lead the built-in brief. What follows is ordinary work on the board. */

@@ -64,7 +64,7 @@ function state(db: Database, dir: string, rev = revision(db, dir)) {
     rules: f.rules,
     agents: team(db, dir),
     // Only what the lists show: a thread's page asks for its messages, and the log's page for the log.
-    threads: board.messages(db, human, { state: "any", all: true, limit: 500 }).map(({ id, channel, body, state, claimed_by, tags, replies, last_id, last_at }) => ({ id, channel, body: line(body), state, claimed_by, tags, replies, last_id, last_at })),
+    threads: board.keyed(db, board.messages(db, human, { state: "any", all: true, limit: 500 }).map(({ id, channel, body, state, claimed_by, tags, replies, last_id, last_at }) => ({ id, channel, body: line(body), state, claimed_by, tags, replies, last_id, last_at }))),
     inbox: board.inbox(db, false, 200).map((m) => ({ ...m, body: line(m.body) })),
   };
 }
@@ -72,7 +72,7 @@ function state(db: Database, dir: string, rev = revision(db, dir)) {
 /** The log's last 200 entries, those after `after` only: entries never change, so a page keeps the ones it has. */
 const logAfter = (db: Database, after: number) => board.messages(db, { name: "", human: true }, { channel: "log", limit: 200 }).filter((m) => m.id > after);
 
-const thread = (db: Database, id: number) => board.messages(db, { name: "", human: true }, { thread: id, limit: 5000 });
+const thread = (db: Database, id: number) => board.keyed(db, board.messages(db, { name: "", human: true }, { thread: id, limit: 5000 }));
 
 /** What a persona says the agent is for: the first two sentences of its first paragraph that isn't a heading. */
 function about(persona: string): string {
@@ -279,13 +279,14 @@ export function serve(dir: string, o: { port: number; host: string }) {
         // Writes act as the human. Requiring JSON from our own origin keeps other sites' forms out.
         const origin = req.headers.get("origin");
         if (!req.headers.get("content-type")?.startsWith("application/json") || (origin && new URL(origin).host !== url.host)) return json({ error: "writes must come from this page" }, 403);
-        const b = (await req.json()) as { channel?: string; body?: string; id?: number; note?: string; ids?: number[]; kind?: board.Kind; have?: number };
+        const b = (await req.json()) as { channel?: string; body?: string; id?: number; note?: string; ids?: number[]; kind?: board.Kind; have?: number; key?: string };
+        if (b.key !== undefined && (typeof b.key !== "string" || !/^[\w-]{8,64}$/.test(b.key))) fail("a key is 8 to 64 letters, digits, - and _");
         const human: board.Who = { name: appliedFormula(db).human, human: true };
         const id = () => b.id as number; // getMsg refuses anything that is not a message ID
         const act: Record<string, () => unknown> = {
-          "/api/post": () => board.post(db, human, { channel: b.channel || "general", body: b.body ?? "" }),
+          "/api/post": () => board.post(db, human, { channel: b.channel || "general", body: b.body ?? "", key: b.key }),
           "/api/cleanup": () => board.cleanup(db, human),
-          "/api/reply": () => board.post(db, human, { replyTo: id(), body: b.body ?? "" }),
+          "/api/reply": () => board.post(db, human, { replyTo: id(), body: b.body ?? "", key: b.key }),
           "/api/resolve": () => board.resolve(db, human, id(), b.body ?? ""),
           "/api/reopen": () => board.reopen(db, human, id(), b.body),
           "/api/archive": () => board.archive(db, human, id()),
