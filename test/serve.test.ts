@@ -377,6 +377,152 @@ test("a message sent again with its key is posted once: after a refusal, at the 
   expect(count(d)).toBe(4);
 });
 
+test("a press shows at once, and what the page then shows is what the board has: also when it is refused, lost, or overtaken", async () => {
+  const { d, url, state } = await open();
+  const pike = { name: "pike", human: false };
+  const source = readFileSync(join(import.meta.dir, "..", "src", "ui.html"), "utf8");
+  const code = [/^function patched[\s\S]*?^const take = .*$/m, /^const lastOf = .*$/m, /^function hold\([\s\S]*?^}/m, /^\/\/ ---- presses on their way[\s\S]*?(?=^\/\/ ---- header)/m, /^let failed = 0;[\s\S]*?(?=^const VIEWS)/m, /^async function write\([\s\S]*?^}/m].map((part) => source.match(part)![0]).join("\n");
+  // The line: a POST waits at `gate`, and is then lost before or after the server has it when `cut` says so.
+  const posts: string[] = [];
+  let gate: Promise<unknown> | undefined, cut = "";
+  const line = async (path: string, init: RequestInit = {}) => {
+    if (init.method !== "POST") return fetch(url + path, init);
+    posts.push(path);
+    await gate;
+    const how = cut;
+    cut = "";
+    if (how === "before") throw new Error("lost");
+    const res = await fetch(url + path, init);
+    if (how === "after") throw new Error("lost");
+    return res;
+  };
+  const thread = async (id: number) => (await fetch(`${url}/api/thread/${id}`)).json() as Promise<any[]>;
+  const threads = new Map<number, any[]>(), going = new Map<number, Promise<any>>(), drafts = new Map<number, any>();
+  const field = { value: "", disabled: false };
+  const page = new Function("fetch", "threads", "going", "drafts", "field", "first", `let S = first, offline = false;
+    const S0 = () => S, esc = String, keep = (k, v) => (v ? drafts.set(k, v) : drafts.delete(k)), kept = (k) => drafts.get(k), formOf = () => ({ elements: { body: field } });
+    ${code}
+    function draw() { lay(); }
+    return { press, prior, said, lay, take, S: S0, V: () => V, pressed };`)(line, threads, going, drafts, field, await state()) as any;
+  const shown = (id: number) => (page.lay(), page.V().threads.find((t: any) => t.id === id).state);
+  const real = (id: number) => board.getMsg(d.db, id).state;
+  const poll = async () => page.take(page.S(), await state());
+  const start = async (body: string) => {
+    const { id } = says("pike", body, d);
+    await poll();
+    threads.set(id, await thread(id));
+    return id;
+  };
+  /** The page shows the board, to the letter, and nothing is left waiting. */
+  const settled = async (id: number) => {
+    page.lay();
+    expect([shown(id), going.size, field.disabled]).toEqual([real(id), 0, false]);
+    expect(page.V()).toBe(page.S());
+    const { id: _, ...now } = await state(), { id: __, ...held } = page.S();
+    expect(held).toEqual(now);
+  };
+
+  // Each press shows before the server has it. An answer from before it, given now, changes nothing on the page.
+  const a = await start("A task");
+  for (const [act, to, body] of [["resolve", "resolved", "Done: see the log."], ["archive", "archived", ""], ["unarchive", "resolved", ""], ["reopen", "open", ""]] as const) {
+    const open = Promise.withResolvers<void>(), old = await state(), was = real(a);
+    gate = open.promise;
+    const done = page.press(act, a, act === "unarchive" ? page.prior(a) : to, body);
+    expect([shown(a), real(a)]).toEqual([to, was]);
+    page.take(page.S(), old);
+    expect(shown(a)).toBe(to);
+    expect(page.S().threads.find((t: any) => t.id === a).state).toBe(was!); // laid over, not written in
+    open.resolve();
+    await done;
+    await settled(a);
+    expect(real(a)).toBe(to);
+  }
+
+  // Two presses one after the other: both show, in order, also when the first is still on its way.
+  let open_ = Promise.withResolvers<void>();
+  gate = open_.promise;
+  const two = [page.press("resolve", a, "resolved", "Done again."), page.press("archive", a, "archived", ""), page.press("unarchive", a, page.prior(a), "")];
+  expect([shown(a), posts.length]).toEqual(["resolved", 5]);
+  open_.resolve();
+  await Promise.all(two);
+  await settled(a);
+  expect([real(a), posts.slice(-3)]).toEqual(["resolved", ["/api/resolve", "/api/archive", "/api/unarchive"]]);
+
+  // Refused, because it was archived meanwhile: the board's state, the reason, the note back in the field, and what was pressed after it is not sent.
+  const b = await start("Another task");
+  board.archive(d.db, pike, b);
+  drafts.set(b, { body: "My note" });
+  let sent = posts.length;
+  await Promise.all([page.press("resolve", b, "resolved", "My note"), page.press("reopen", b, "open", "")]);
+  await settled(b);
+  expect([real(b), posts.length - sent, field.value, drafts.get(b).body]).toEqual(["archived", 1, "My note", "My note"]);
+  expect([...page.pressed].map((p: any) => p.error)).toEqual([`#${b} is archived. Unarchive it first: dazzle archive ${b} --undo`, expect.stringContaining("Not sent")]);
+
+  // No answer. The page looks: what is not there is said not to be, what is there is taken as done, and nothing is sent twice.
+  for (const how of ["before", "after"]) {
+    const c = await start(`Lost ${how}`);
+    Object.assign(field, { value: "" });
+    drafts.set(c, { body: "The note" });
+    sent = posts.length;
+    cut = how;
+    await page.press("resolve", c, "resolved", "The note");
+    await settled(c);
+    expect([posts.length - sent, real(c)]).toEqual([1, how === "after" ? "resolved" : "open"]);
+    expect(page.said(c, ["resolve"])).toContain(how === "after" ? "" : "not on the board");
+    expect([field.value, drafts.has(c)]).toEqual(how === "after" ? ["", false] : ["The note", true]);
+    expect((await thread(c)).filter((m) => m.body === "The note")).toHaveLength(how === "after" ? 1 : 0);
+  }
+  // Resolved by someone else, and the answer to ours lost: the state is right, but the note is not there, and that is said.
+  const e = await start("Raced");
+  cut = "before";
+  open_ = Promise.withResolvers();
+  gate = open_.promise;
+  const race = page.press("resolve", e, "resolved", "My closing note");
+  board.resolve(d.db, pike, e, "Theirs");
+  open_.resolve();
+  await race;
+  expect(page.said(e, ["resolve"])).toContain("not on the board");
+
+  // What someone else does meanwhile wins over what was assumed, at once.
+  const f = await start("Contested");
+  open_ = Promise.withResolvers();
+  gate = open_.promise;
+  const ours = page.press("resolve", f, "resolved", "Ours");
+  expect(shown(f)).toBe("resolved");
+  board.archive(d.db, pike, f);
+  await poll();
+  expect(shown(f)).toBe("archived");
+  open_.resolve();
+  await ours;
+  await settled(f);
+
+  // Behind a reply still on its way it shows at once, and is not sent when that reply gets no answer.
+  const g = await start("Reply first"), reply = Promise.withResolvers<any>();
+  going.set(g, reply.promise);
+  sent = posts.length;
+  const behind = page.press("archive", g, "archived", "");
+  expect(shown(g)).toBe("archived");
+  reply.resolve({ error: "Could not reach dazzle serve." });
+  await behind;
+  await settled(g);
+  expect([posts.length - sent, real(g)]).toEqual([0, "open"]);
+
+  // A message moved in the inbox.
+  const m = board.post(d.db, pike, { body: "Which one?", kind: "question" }).id;
+  await poll();
+  threads.set(m, await thread(m));
+  const moved = () => (page.lay(), page.V().inbox.find((x: any) => x.id === m).update);
+  for (const how of ["", "before", "after"]) {
+    const was = moved();
+    cut = how;
+    const done = page.press("move", m, !was, "", m);
+    expect(moved()).toBe(!was);
+    await done;
+    await settled(m);
+    expect(moved()).toBe(how === "before" ? was : !was);
+  }
+});
+
 test("search takes the page's filters and marks the matches", async () => {
   const { d, url } = await open();
   const pike = { name: "pike", human: false };
