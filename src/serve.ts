@@ -72,6 +72,22 @@ const logAfter = (db: Database, after: number) => board.read(db, { name: "", hum
 
 const thread = (db: Database, id: number) => board.read(db, { name: "", human: true }, { thread: id, limit: 5000 }).msgs;
 
+const AHEAD_THREAD = 32_000, AHEAD_ALL = 64_000; // bytes, with 300 for each message beside its text
+/**
+ * Messages of threads a page may open next, asked for as "thread-last,…": those after the last one it holds.
+ * Nothing of a thread that is long, or once the threads before it add up: that one is sent when it is opened.
+ */
+function ahead(db: Database, ask: string): board.Msg[] {
+  let room = AHEAD_ALL;
+  return ask.split(",").slice(0, 20).flatMap((one) => {
+    const [id = 0, last = 0] = one.split("-").map(Number);
+    const { size } = db.query("SELECT sum(length(CAST(body AS BLOB)) + 300) AS size FROM messages WHERE thread_id = ?").get(id) as { size: number | null };
+    if (!size || size > Math.min(room, AHEAD_THREAD)) return [];
+    room -= size;
+    return thread(db, id).filter((m) => m.id > last);
+  });
+}
+
 /** What a persona says the agent is for: the first two sentences of its first paragraph that isn't a heading. */
 function about(persona: string): string {
   const first = persona.split(/\n\s*\n/).find((p) => p.trim() && !p.trim().startsWith("#")) ?? "";
@@ -244,6 +260,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
   return Bun.serve({
     hostname: o.host,
     port: o.port,
+    idleTimeout: 255, // seconds, the most Bun takes: a tap on a connection still open saves a round trip
     async fetch(req, server) {
       const url = new URL(req.url);
       const json = (data: unknown, status = 200) => answer(req, JSON.stringify(data), "application/json", status);
@@ -268,6 +285,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
           }
           const m = url.pathname.match(/^\/api\/thread\/(\d+)$/);
           if (m) return json(thread(db, Number(m[1])));
+          if (url.pathname === "/api/ahead") return json(ahead(db, url.searchParams.get("threads") ?? ""));
           if (url.pathname === "/api/log") return json(logAfter(db, Number(url.searchParams.get("after"))));
           if (url.pathname === "/api/search") return json(search(db, url.searchParams));
           const who = url.pathname.match(/^\/api\/agent\/([a-z][a-z0-9_-]*)$/);
