@@ -398,18 +398,28 @@ test("an agent's page: what it is, what woke its run, the newest output, what it
 test("a run's page follows its log as it grows, is cut short or is replaced, and shows what a full read would", async () => {
   const { d, url } = await open();
   const event = (text: string) => JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } }) + "\n";
+  // The page asks with what it holds and joins the answer to it, here with the page's own function.
+  const source = readFileSync(join(import.meta.dir, "..", "src", "ui.html"), "utf8");
+  const joined = new Function(`${source.match(/^const joined = .*$/m)![0]} return joined;`)() as (had: any, t: any) => any;
   const item = (text: string) => JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } }) + "\n";
   for (const [harness, line] of [["claude-code", event], ["codex", item], ["command", (t: string) => t + "\n"]] as const) {
     const id = Number(d.db.run("INSERT INTO runs (agent, harness, started_at, status) VALUES ('pike', ?, ?, 'running')", [harness, new Date().toISOString()]).lastInsertRowid);
     const log = paths(d.dir).run("pike", id, "jsonl");
     mkdirSync(dirname(log), { recursive: true });
-    // The agent's page and the run's page ask by turns, for 30 lines and for 300.
+    // The agent's page and the run's page ask by turns, for 30 lines and for 300, each with what it holds and without.
+    let short: any = {}, long: any = {}, sent = 0;
     const same = async (last?: string) => {
       const whole = transcript(d.db, d.dir, String(id), 300), end = transcript(d.db, d.dir, String(id), 30);
       if (last !== undefined) expect(whole.lines.at(-1)).toBe(last);
       const a = (await (await fetch(`${url}/api/agent/pike`)).json()) as any, r = (await (await fetch(`${url}/api/run/${id}`)).json()) as any;
       expect([a.live.lines, a.live.omitted]).toEqual([end.lines, end.omitted!]);
       expect([r.lines, r.omitted]).toEqual([whole.lines, whole.omitted!]);
+      const more = (await (await fetch(`${url}/api/run/${id}?have=${long.have}`)).json()) as any;
+      short = joined(short, ((await (await fetch(`${url}/api/agent/pike?have=${short.have}`)).json()) as any).live);
+      long = joined(long, more);
+      sent = more.lines.length;
+      expect([short.lines, short.omitted]).toEqual([end.lines, end.omitted!]);
+      expect([long.lines, long.omitted]).toEqual([whole.lines, whole.omitted!]);
     };
     await same(); // no log yet
     writeFileSync(log, "");
@@ -421,7 +431,16 @@ test("a run's page follows its log as it grows, is cut short or is replaced, and
     }
     await same("a zebra 🦓");
     appendFileSync(log, Array.from({ length: 400 }, (_, i) => line(`step ${i}`)).join("") + "\n");
-    await same("step 399");
+    await same("step 399"); // more than the page shows, since it last asked
+    await same();
+    expect(sent).toBe(0); // no news, no lines
+    appendFileSync(log, line("one more"));
+    await same("one more");
+    expect(sent).toBe(1);
+    appendFileSync(log, '{"text":');
+    await same();
+    appendFileSync(log, '""}\n'); // what a command prints can show half written, and be nothing once finished
+    await same("one more");
     writeFileSync(log, line("cut short"));
     await same("cut short");
     writeFileSync(log, line("another log") + line("longer than the one before"));
