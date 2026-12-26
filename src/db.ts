@@ -123,6 +123,9 @@ const wals = new Map<Database, Wal>();
 /** How many rows this handle has changed. */
 const changes = (db: Database) => (db.query("SELECT total_changes() AS n").get() as { n: number }).n;
 
+/** Differs from the last time once anything has been written to the board, through this handle or another. */
+export const version = (db: Database) => `${(db.query("PRAGMA data_version").get() as { data_version: number }).data_version} ${changes(db)}`;
+
 /** Put what was written through this handle on disk. Call it before telling anyone of a write; without one it does nothing. */
 export function sync(db: Database): void {
   const w = wals.get(db), n = w && changes(db);

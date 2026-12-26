@@ -92,22 +92,27 @@ const alive = (pid: number) => {
 /**
  * Is a supervisor running for this dazzle? The lock is an exclusive SQLite transaction it holds
  * for life. This probe only tries to read, which that lock refuses, so a probe can never be the
- * reason a supervisor fails to take the lock.
+ * reason a supervisor fails to take the lock. Its handle is kept, since `serve` asks at every change
+ * and opening one costs ten times what asking does, for as long as the file is the same.
  */
 export function lockHeld(dir: string): boolean {
-  const p = paths(dir).lock;
-  if (!existsSync(p)) return false;
-  const lock = new Database(p, { readonly: true });
+  const p = paths(dir).lock, ino = statSync(p, { throwIfNoEntry: false })?.ino;
+  if (ino === undefined) return false;
+  let probe = probes.get(p);
+  if (probe?.ino !== ino) {
+    probe?.lock.close();
+    probe = { ino, lock: new Database(p, { readonly: true }) };
+    probe.lock.exec("PRAGMA busy_timeout = 0");
+    probes.set(p, probe);
+  }
   try {
-    lock.exec("PRAGMA busy_timeout = 0");
-    lock.query("SELECT count(*) FROM sqlite_master").get();
+    probe.lock.query("SELECT count(*) FROM sqlite_master").get();
     return false;
   } catch {
     return true;
-  } finally {
-    lock.close();
   }
 }
+const probes = new Map<string, { ino: number; lock: Database }>();
 
 export const supervisorPid = (dir: string): number | null => (lockHeld(dir) && existsSync(paths(dir).pid) ? Number(readFileSync(paths(dir).pid, "utf8")) : null);
 
@@ -164,9 +169,10 @@ export class Supervisor {
     }
   }
 
-  tick(): void {
+  /** With `all` false, only what a write to the board can call for: the runs' own files are not looked at. */
+  tick(all = true): void {
     this.f = appliedFormula(this.db);
-    this.reap();
+    if (all) this.reap();
     const minute = now().slice(0, 16);
     if (minute !== this.minute) {
       this.minute = minute;
@@ -434,8 +440,15 @@ export class Supervisor {
    * next run is woken for it as if it had never been pushed.
    */
   private push(): void {
+    const runs = this.db
+      .query(
+        `SELECT * FROM runs r WHERE status = 'running' AND slept_at IS NULL
+         AND EXISTS (SELECT 1 FROM wakes w WHERE w.agent = r.agent AND w.status = 'pending' AND w.run_id IS NULL) ORDER BY id`,
+      )
+      .all() as Run[];
+    if (!runs.length) return;
     const t = team(this.db);
-    for (const r of this.db.query("SELECT * FROM runs WHERE status = 'running' AND slept_at IS NULL ORDER BY id").all() as Run[]) {
+    for (const r of runs) {
       const input = this.p.run(r.agent, r.id, "stdin"), adapter = ADAPTERS[r.harness];
       if (!adapter?.push || !existsSync(input)) continue;
       for (const m of pushable(this.db, r.agent, r.id, t.human, t.lead)) {
@@ -512,12 +525,17 @@ export async function up(dir: string): Promise<void> {
   const s = new Supervisor(dir);
   s.boot();
   s.say(`supervisor up (pid ${process.pid})`);
+  // A busy team writes many times a second. That can wake an agent or reach a run, but a run's end is a nudge,
+  // and its output can wait: the runs are looked at after a nudge, and once in TICK_MS.
+  let nudged: number | undefined, next = 0;
   while (!stop) {
     let rest = TICK_MS;
     try {
-      const from = now();
-      s.tick();
-      rest = s.rest(from);
+      const from = now(), ended = statSync(p.nudge, { throwIfNoEntry: false })?.mtimeMs;
+      const all = ended !== nudged || performance.now() >= next;
+      s.tick(all);
+      if (all) (nudged = ended), (next = performance.now() + TICK_MS);
+      rest = Math.min(s.rest(from), next - performance.now());
     } catch (e) {
       s.say(`tick failed: ${(e as Error).message}`);
     }
