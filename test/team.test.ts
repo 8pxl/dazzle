@@ -277,6 +277,7 @@ test("apply: adds seed agents and settings from an edited formula, and never rem
   for (const [bad, why] of [
     [`max_agent = 9\n`, 'unknown key "max_agent"'],
     [`[lead]\nschedule = ["0 25 * * *"]\n`, "bad cron expression"],
+    [`[lead]\nschedule = ["0 0 31 2 *"]\n`, "never fires"],
     [`max_agents = 2\n[[agent]]\npersona = "personas/builder.md"\ncount = 2\n`, "more than max_agents = 2"],
     [`[[agent]]\npersona = "personas/missing.md"\n`, "doesn't exist"],
     [`[defaults]\nharness = "gpt"\n`, "harness must be one of"],

@@ -2,12 +2,12 @@
 // One HTML file, two fonts, a handful of JSON routes. Everything it shows comes through the same
 // board functions the CLI uses.
 import type { Database } from "bun:sqlite";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { constants, crc32, deflateRawSync } from "node:zlib";
 import { getAgent, roster } from "./agents";
 import * as board from "./board";
-import { getMeta, openDb, synced } from "./db";
+import { getMeta, openDb, synced, version } from "./db";
 import { Fail, fail, paths } from "./dir";
 import aspekta from "./fonts/AspektaVF.woff2" with { type: "file" };
 import geistMono from "./fonts/GeistMono.woff2" with { type: "file" };
@@ -67,6 +67,12 @@ function state(db: Database, dir: string, rev = revision(db, dir)) {
     threads: board.keyed(db, board.messages(db, human, { state: "any", all: true, limit: 500 }).map(({ id, channel, body, state, claimed_by, tags, replies, last_id, last_at }) => ({ id, channel, body: line(body), state, claimed_by, tags, replies, last_id, last_at }))),
     inbox: board.inbox(db, false, 200).map((m) => ({ ...m, body: line(m.body) })),
   };
+}
+
+/** Changes whenever a new state could differ in any way: with the board, the revision, the day (for the spend) or a persona's file. */
+function source(db: Database, dir: string, rev: string): string {
+  const names = db.query("SELECT name FROM agents WHERE status = 'active'").all() as { name: string }[];
+  return [version(db), rev, new Date().toDateString(), ...names.map((a) => statSync(paths(dir).persona(a.name), { throwIfNoEntry: false })?.ctimeMs)].join("|");
 }
 
 /** The log's last 200 entries, those after `after` only: entries never change, so a page keeps the ones it has. */
@@ -133,8 +139,12 @@ function notes(dir: string, name: string): { file: string; text: string }[] {
   });
 }
 
-/** One agent: what it is doing now and what woke it, the threads it holds, its persona, notes and runs. */
-function agent(db: Database, dir: string, name: string, have: string | null) {
+/**
+ * One agent: what it is doing now and what woke it, the threads it holds, its persona, notes and runs.
+ * All but the first seldom change, so `parts` names each by its content, and a part whose name the page
+ * sends back in `held` is left out: it has that one. Nothing is remembered here.
+ */
+function agent(db: Database, dir: string, name: string, have: string | null, held: string[]) {
   const a = getAgent(db, name) ?? fail(`no agent named ${name}`);
   const now = team(db, dir).find((r) => r.name === name) ?? null;
   const woke = now?.run
@@ -144,14 +154,16 @@ function agent(db: Database, dir: string, name: string, have: string | null) {
       }))
     : [];
   const persona = paths(dir).persona(name);
-  return {
-    name, status: a.status, now, woke,
-    live: now?.run ? follow(db, dir, now.run, 30, have) : null,
+  const all = {
+    woke,
     holds: board.messages(db, { name, human: false }, { state: "mine", limit: 100 }),
     persona: existsSync(persona) ? readFileSync(persona, "utf8") : "",
     notes: notes(dir, name),
     runs: db.query("SELECT id, status, started_at, ended_at, usd, summary FROM runs WHERE agent = ? ORDER BY id DESC LIMIT 100").all(name),
   };
+  const parts = Object.fromEntries(Object.entries(all).map((part) => [part[0], hash(part).toString(36)]));
+  const news = Object.entries(all).filter(([k]) => !held.includes(parts[k]!));
+  return { name, status: a.status, now, live: now?.run ? follow(db, dir, now.run, 30, have) : null, parts, ...Object.fromEntries(news) };
 }
 
 // The page's own thread filters: every state but archived, or one state. Like the index, it lists
@@ -167,22 +179,22 @@ function search(db: Database, q: URLSearchParams) {
 type State = ReturnType<typeof state>;
 /** What is remembered of a state a page was sent: a hash of each part, and of each row of a list. */
 type Print = Record<string, unknown>;
+type Made = { s: State; now: Print; sum: number; from: string };
 const hash = (v: unknown) => Bun.hash(JSON.stringify(v));
 const print = (s: State): Print => Object.fromEntries(Object.entries(s).map(([k, v]) => [k, Array.isArray(v) ? v.map(hash) : hash(v)]));
 
 /**
- * What changed in state `s`, printed as `now`, for a page that has the state printed as `was`. In a
- * list, a row the page already has is given as its place in the old list, so the page ends up with
- * the same rows in the same order.
+ * What changed in a state, for a page that has the state printed as `was`. In a list, a row the page
+ * already has is given as its place in the old list, so the page ends up with the same rows in the same order.
  */
-function delta(s: State, now: Print, was: Print) {
+function delta({ s, now, sum }: Made, was: Print) {
   const d: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(s)) {
     if (Bun.deepEquals(now[k], was[k])) continue;
     const at = new Map(Array.isArray(v) ? (was[k] as unknown[]).map((h, i) => [h, i]) : []);
     d[k] = Array.isArray(v) ? v.map((row, i) => at.get((now[k] as unknown[])[i]) ?? row) : v;
   }
-  return { delta: d, sum: sum(JSON.stringify(s)) };
+  return { delta: d, sum };
 }
 /** The page works this out from what it put together, and asks for the whole state if it differs. The same function is in ui.html. */
 function sum(text: string): number {
@@ -214,18 +226,27 @@ function gzipEnd(spaces: number, text: string) {
 export function serve(dir: string, o: { port: number; host: string }) {
   const db = openDb(paths(dir).db);
   const sent = new Map<number, Print>(); // the last 20 states sent, by id: enough for every open tab
-  /** The state now: only what changed for a page that says it has state `have`, if that one is remembered. */
-  const news = (have = 0, rev?: string) => {
-    const s = state(db, dir, rev), now = print(s), was = sent.get(have);
-    if (sent.set(s.id, now).size > 20) sent.delete(sent.keys().next().value!);
-    return was ? delta(s, now, was) : s;
+  let made: Made | undefined;
+  /**
+   * The state now: only what changed for a page that says it has state `have`, if that one is remembered.
+   * Pages are told of news together, so it is made once for all who ask before anything it is made from changes.
+   */
+  const news = (have = 0, rev = revision(db, dir)) => {
+    const from = source(db, dir, rev), was = sent.get(have); // asked before the state is read: a write meanwhile counts as a later one
+    if (made?.from !== from) {
+      const s = state(db, dir, rev);
+      made = { s, now: print(s), sum: sum(JSON.stringify(s)), from };
+      if (sent.set(s.id, made.now).size > 20) sent.delete(sent.keys().next().value!);
+    }
+    return was ? delta(made, was) : made.s;
   };
 
   // One watch on the board for all held questions, while there are any. The bell rings when the board may have
   // changed, and every 2 s for what is not on the board: a pause, or the supervisor going down.
   const held = new Map<Request, string>(); // with the client's address
   let bell = Promise.withResolvers<void>(), watching = false;
-  const ring = () => (bell.resolve(), (bell = Promise.withResolvers()));
+  let heard: string | undefined; // the revision at the last bell, for all who waited for it
+  const ring = () => ((heard = undefined), bell.resolve(), (bell = Promise.withResolvers()));
   const watchBoard = async () => {
     if (watching) return;
     watching = true;
@@ -245,7 +266,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
       async pull(out) {
         await bell.promise;
         if (!held.delete(req)) return;
-        const now = revision(db, dir);
+        const now = (heard ??= revision(db, dir));
         if (now === rev && Date.now() < end) return held.set(req, client), out.enqueue(SPACE), void spaces++;
         out.enqueue(gzipEnd(spaces, now === rev ? "" : JSON.stringify(news(have, now))));
         out.close();
@@ -258,6 +279,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
     hostname: o.host,
     port: o.port,
     idleTimeout: 255, // seconds, the most Bun takes: a tap on a connection still open saves a round trip
+    websocket: { message() {} },
     async fetch(req, server) {
       const url = new URL(req.url);
       const json = (data: unknown, status = 200) => answer(req, JSON.stringify(data), "application/json", status);
@@ -280,6 +302,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
             if (!client || [...held.values()].filter((c) => c === client).length >= HELD_PER_CLIENT) return new Response(null, { status: 204 });
             return new Response(hold(req, client, rev, have), { headers: { "content-type": "application/json", "cache-control": "no-store", "content-encoding": "gzip", "x-accel-buffering": "no" } }); // nginx: hand it on as it comes
           }
+          if (url.pathname === "/api/alive" && server.upgrade(req)) return; // the page only wants to know whether it opens
           const m = url.pathname.match(/^\/api\/thread\/(\d+)$/);
           if (m) return json(thread(db, Number(m[1])));
           if (url.pathname === "/api/ahead") return json(ahead(db, url.searchParams.get("threads") ?? ""));
@@ -287,7 +310,7 @@ export function serve(dir: string, o: { port: number; host: string }) {
           if (url.pathname === "/api/search") return json(search(db, url.searchParams));
           const have = url.searchParams.get("have"); // the output lines the page already holds
           const who = url.pathname.match(/^\/api\/agent\/([a-z][a-z0-9_-]*)$/);
-          if (who) return json(agent(db, dir, who[1]!, have));
+          if (who) return json(agent(db, dir, who[1]!, have, url.searchParams.get("parts")?.split(",") ?? []));
           const run = url.pathname.match(/^\/api\/run\/(\d+)$/);
           if (run) return json(follow(db, dir, Number(run[1]), 300, have));
           return new Response("not found", { status: 404 });
