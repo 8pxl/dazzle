@@ -1,6 +1,9 @@
 // Claude Code, headless: `claude -p` with the prompt on stdin and one JSON event per output line.
 // With push_messages, stdin is a stream of JSON messages instead: the prompt, then whatever the
 // supervisor pushes. Claude Code hands each one to the agent between tool calls and echoes it back.
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { shq } from "../dir";
 import type { Adapter } from "./index";
 
@@ -34,6 +37,48 @@ const endAtSleep = (slept: string) => {
   const command = `[ -e ${shq(slept)} ] || exit 0; ${stopHook} && exit 0; echo ${shq(stop)}`;
   return JSON.stringify({ hooks: { PostToolUse: [{ matcher: "Bash", hooks: [{ type: "command", if: "Bash(dazzle sleep *)", command }] }] } });
 };
+
+/**
+ * The versions of Claude Code an agent's next process may be started ahead with, as `reads` is a list of what they
+ * were seen to read. To add one, install it, run `DAZZLE_REAL_CLAUDE=1 bun test test/standby.test.ts`, which says if
+ * it reads anything else, and add it here if that passes. No model is called.
+ */
+export const TESTED = ["2.1.358"];
+/** What people and agents edit in a `.claude` folder, but for skills and commands, which an agent never gets. */
+const EDITED = ["settings.json", "settings.local.json", ".credentials.json", "CLAUDE.md", "AGENTS.md", "agents", "output-styles", "rules", "workflows"];
+
+/** All that Claude Code reads at its start, and the last entry of the session. Throws where that can't be told for sure. */
+function reads(cwd: string, sessionId: string, env: Record<string, string>): string {
+  const no = (why: string) => { throw new Error(why); };
+  // Its installer makes `claude` a link to a file named after the version. A script that picks one is not that.
+  const claude = realpathSync(Bun.which("claude", { PATH: env.PATH! })!), home = env.HOME ?? homedir(), conf = env.CLAUDE_CONFIG_DIR ?? join(home, ".claude");
+  if (!TESTED.includes(basename(claude))) no(`${claude} is not a version of Claude Code they were tested with`);
+  for (const f of ["/etc/claude-code", env.CLAUDE_CODE_MANAGED_SETTINGS_PATH ?? "", join(conf, "remote-settings.json")]) if (existsSync(f)) no(`there are managed settings, in ${f}`);
+  for (const f of ["plugins/synced/*/*", "dev-mods/*"]) if (!new Bun.Glob(f).scanSync({ cwd: conf, onlyFiles: false }).next().done) no("there are plugins");
+  const found = [claude], project = join(conf, "projects", realpathSync(cwd).replace(/[^a-zA-Z0-9]/g, "-"));
+  const look = (f: string) => {
+    const s = statSync(f, { throwIfNoEntry: false });
+    if (s?.isDirectory()) return readdirSync(f).forEach((n) => look(join(f, n)));
+    if (!s) return;
+    const text = readFileSync(f, "utf8");
+    if (found.push(f, text) > 400) no("there are over 200 files to compare");
+    if (f.endsWith(".md") && /\B@/.test(text)) no(`${f} may refer to another file with an @`);
+    if (!/settings(\.local)?\.json$/.test(f)) return;
+    const { enabledPlugins = {}, hooks = {} } = JSON.parse(text);
+    if (Object.values(enabledPlugins).some(Boolean)) no("there are plugins");
+    if (hooks.SessionStart || hooks.SessionEnd) no("there is a hook on a session's start or end"); // it would run for a process that may never be used
+  };
+  for (const f of [join(home, ".config/anthropic"), join(project, "memory/MEMORY.md"), ...EDITED.map((n) => join(conf, n))]) look(f);
+  for (let d = cwd, up = ""; d !== up; up = d, d = dirname(d)) for (const n of ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json", ...EDITED.map((n) => join(".claude", n))]) look(join(d, n));
+  // The rest of this file is caches and counters, which change all the time.
+  const { oauthAccount: who, env: vars, primaryApiKey, customApiKeyResponses, projects } = JSON.parse(readFileSync(join(env.CLAUDE_CONFIG_DIR ?? home, ".claude.json"), "utf8"));
+  found.push(JSON.stringify([who?.accountUuid, who?.organizationUuid, vars, primaryApiKey, customApiKeyResponses, projects?.[cwd]?.allowedTools]));
+  const fd = openSync(join(project, `${sessionId}.jsonl`), "r");
+  const end = Buffer.alloc(65_536), n = readSync(fd, end, 0, end.length, Math.max(0, fstatSync(fd).size - end.length));
+  closeSync(fd);
+  // The last with an ID: a process that resumes a session first adds a few notes, which have none.
+  return [...found, end.toString("utf8", 0, n).match(/"uuid":"[^"]+"/g)!.at(-1)].join("\n");
+}
 
 export const claudeCode: Adapter = {
   command: (o) =>
@@ -95,4 +140,6 @@ export const claudeCode: Adapter = {
     // The result line, whatever order its keys come in.
     done: '"type":"result".*"total_cost_usd"|"total_cost_usd".*"type":"result"',
   },
+  // A control request is answered once the session is loaded. There is none of this name, so nothing else happens.
+  ahead: { ask: '{"type":"control_request","request_id":"ready","request":{"subtype":"ping"}}', answer: '"control_response"', reads },
 };
